@@ -57,7 +57,7 @@ const report = {
     .update(await readFile(executable))
     .digest('hex'),
   scope:
-    'Win32 injected keys, original DSH file-backed microphone and native editor output. Physical keyboard and live spoken audio remain separate checks.',
+    'Win32 injected keys, file-backed microphone and native editor output. Physical keyboard and live spoken audio remain separate checks.',
   checks: [],
   errors: [],
   passed: false,
@@ -89,10 +89,19 @@ const key = (name, edge = 'tap') => {
 }
 const input = async () => JSON.parse(await readFile(nativeState, 'utf8'))
 const keyboardLog = async () => JSON.parse(await readFile(nativeState + '.keys.json', 'utf8'))
-const focusEditor = () => execFileSync('python', [helper, 'focus', 'editor', '--title', editorTitle, '--state', nativeState], { windowsHide: true })
+const focusEditor = () =>
+  execFileSync(
+    'python',
+    [helper, 'focus', 'editor', '--title', editorTitle, '--state', nativeState],
+    { windowsHide: true },
+  )
 const state = async () => page.evaluate(() => window.hotkeyEvidence.state)
 const check = async (name, fn) => {
-  if (process.env.EASY_TYPE_HOTKEY_CASE && !process.env.EASY_TYPE_HOTKEY_CASE.split('|').some((part) => name.includes(part))) return
+  if (
+    process.env.EASY_TYPE_HOTKEY_CASE &&
+    !process.env.EASY_TYPE_HOTKEY_CASE.split('|').some((part) => name.includes(part))
+  )
+    return
   try {
     focusEditor()
     await fn()
@@ -146,7 +155,8 @@ try {
             evidence.state = event.payload
             evidence.states.push({ state: event.payload, at: performance.now() })
           } else if (name === 'stt:final') evidence.transcripts.push(event.payload)
-          else if (name === 'dictation:preview') evidence.previews.push({ ...event.payload, at: performance.now() })
+          else if (name === 'dictation:preview')
+            evidence.previews.push({ ...event.payload, at: performance.now() })
           else evidence.errors.push(event.payload)
         }),
       })
@@ -178,7 +188,7 @@ try {
   await waitUntil(
     () => invoke('local_model_status'),
     (status) => ['ready', 'standby'].includes(status.speech.phase),
-    'DSH ready',
+    'SenseVoice ready',
     60000,
   )
   execFileSync(
@@ -218,9 +228,10 @@ try {
       )
       const result = await waitUntil(
         input,
-        (value) => report.polishEnabled
-          ? /^Acceptance: 开饭时间(?:是)?早上9点(?:至|到)下午5点[。.]?$/.test(value.text)
-          : value.text === `Acceptance: ${raw}`,
+        (value) =>
+          report.polishEnabled
+            ? /^Acceptance: 开饭时间(?:是)?早上9点(?:至|到)下午5点[。.]?$/.test(value.text)
+            : value.text === `Acceptance: ${raw}`,
         'Native text output matches the complete transcript',
       )
       report.nativeOutput = result.text
@@ -317,7 +328,11 @@ try {
     key('rightalt', 'down')
     await waitUntil(state, (value) => value === 'recording', 'Hold down')
     const firstPreview = await waitUntil(
-      () => page.evaluate((from) => window.hotkeyEvidence.previews.slice(from).find((item) => item.current), baseline),
+      () =>
+        page.evaluate(
+          (from) => window.hotkeyEvidence.previews.slice(from).find((item) => item.current),
+          baseline,
+        ),
       Boolean,
       'Live transcript during capture',
       8000,
@@ -334,8 +349,14 @@ try {
       'Hold mode output matches the complete transcript',
     )
     report.holdNativeOutput = after.text
-    const updates = await page.evaluate((from) => window.hotkeyEvidence.previews.slice(from), baseline)
-    assert.ok(new Set(updates.map((item) => item.current).filter(Boolean)).size > 1, 'The current utterance was not revised')
+    const updates = await page.evaluate(
+      (from) => window.hotkeyEvidence.previews.slice(from),
+      baseline,
+    )
+    assert.ok(
+      new Set(updates.map((item) => item.current).filter(Boolean)).size > 1,
+      'The current utterance was not revised',
+    )
     report.holdPreview = { first: firstPreview, updates }
   })
   await check('Escape during transcription prevents late output', async () => {
@@ -369,43 +390,72 @@ try {
       })
     }
   })
-  await check('Ctrl plus Right Alt stays an ordinary shortcut and never starts dictation', async () => {
-    const before = await page.evaluate(() => window.hotkeyEvidence.states.length)
-    const keyBefore = (await keyboardLog()).length
-    try {
-      key('control', 'down')
+  await check(
+    'Ctrl plus Right Alt stays an ordinary shortcut and never starts dictation',
+    async () => {
+      const before = await page.evaluate(() => window.hotkeyEvidence.states.length)
+      const keyBefore = (await keyboardLog()).length
+      try {
+        key('control', 'down')
+        key('rightalt', 'down')
+        key('a')
+        key('rightalt', 'up')
+        key('control', 'up')
+        await delay(300)
+        const events = await page.evaluate(
+          (start) => window.hotkeyEvidence.states.slice(start),
+          before,
+        )
+        assert.ok(
+          !events.some((event) => ['preparing', 'recording'].includes(event.state)),
+          'An ordinary Ctrl+Alt shortcut was mistaken for voice input',
+        )
+        assert.equal(await state(), 'idle')
+        const received = (await keyboardLog()).slice(keyBefore)
+        assert.ok(
+          received.some(
+            (event) =>
+              event.key === 0x41 &&
+              [0x100, 0x104].includes(event.message) &&
+              event.alt &&
+              event.control,
+          ),
+          'The editor did not receive the complete Ctrl+Alt+A chord',
+        )
+        report.ctrlAltReceived = received
+      } finally {
+        execFileSync('python', [helper, 'release', 'control'], { windowsHide: true })
+      }
+    },
+  )
+  await check(
+    'Right Alt followed by a normal shortcut cancels provisional capture and preserves Alt',
+    async () => {
+      const before = await input()
+      const keyBefore = (await keyboardLog()).length
       key('rightalt', 'down')
-      key('a')
+      key('b')
       key('rightalt', 'up')
-      key('control', 'up')
-      await delay(300)
-      const events = await page.evaluate((start) => window.hotkeyEvidence.states.slice(start), before)
-      assert.ok(!events.some((event) => ['preparing', 'recording'].includes(event.state)), 'An ordinary Ctrl+Alt shortcut was mistaken for voice input')
-      assert.equal(await state(), 'idle')
+      await waitUntil(state, (value) => value === 'idle', 'Wrong-key cancellation')
+      await delay(1500)
+      assert.equal(await state(), 'idle', 'A cancelled shortcut started recording late')
+      assert.deepEqual(await input(), before, 'An ordinary Alt chord inserted dictation text')
       const received = (await keyboardLog()).slice(keyBefore)
-      assert.ok(received.some((event) => event.key === 0x41 && [0x100, 0x104].includes(event.message) && event.alt && event.control), 'The editor did not receive the complete Ctrl+Alt+A chord')
-      report.ctrlAltReceived = received
-    } finally {
-      execFileSync('python', [helper, 'release', 'control'], { windowsHide: true })
-    }
-  })
-  await check('Right Alt followed by a normal shortcut cancels provisional capture and preserves Alt', async () => {
-    const before = await input()
-    const keyBefore = (await keyboardLog()).length
-    key('rightalt', 'down')
-    key('b')
-    key('rightalt', 'up')
-    await waitUntil(state, (value) => value === 'idle', 'Wrong-key cancellation')
-    await delay(1500)
-    assert.equal(await state(), 'idle', 'A cancelled shortcut started recording late')
-    assert.deepEqual(await input(), before, 'An ordinary Alt chord inserted dictation text')
-    const received = (await keyboardLog()).slice(keyBefore)
-    assert.ok(received.some((event) => event.key === 0x42 && [0x100, 0x104].includes(event.message) && event.alt), 'The editor did not receive Alt+B')
-    assert.equal(report.nativeKeyEvents.at(-1).altAfter, false)
-    report.altShortcutReceived = received
-  })
+      assert.ok(
+        received.some(
+          (event) => event.key === 0x42 && [0x100, 0x104].includes(event.message) && event.alt,
+        ),
+        'The editor did not receive Alt+B',
+      )
+      assert.equal(report.nativeKeyEvents.at(-1).altAfter, false)
+      report.altShortcutReceived = received
+    },
+  )
   await check('Shift and Right Alt remain ordinary modifiers in either press order', async () => {
-    for (const order of [['shift', 'rightalt'], ['rightalt', 'shift']]) {
+    for (const order of [
+      ['shift', 'rightalt'],
+      ['rightalt', 'shift'],
+    ]) {
       const keyBefore = (await keyboardLog()).length
       try {
         for (const name of order) key(name, 'down')
@@ -414,40 +464,76 @@ try {
         await waitUntil(state, (value) => value === 'idle', 'Shift+Alt cancellation')
         await delay(200)
         const received = (await keyboardLog()).slice(keyBefore)
-        assert.ok(received.some((event) => event.key === 0x42 && [0x100, 0x104].includes(event.message) && event.alt && event.shift), `The editor lost Shift+Alt+B: ${order}`)
-      } finally { execFileSync('python', [helper, 'release', 'all'], { windowsHide: true }) }
+        assert.ok(
+          received.some(
+            (event) =>
+              event.key === 0x42 &&
+              [0x100, 0x104].includes(event.message) &&
+              event.alt &&
+              event.shift,
+          ),
+          `The editor lost Shift+Alt+B: ${order}`,
+        )
+      } finally {
+        execFileSync('python', [helper, 'release', 'all'], { windowsHide: true })
+      }
     }
   })
-  await check('Ordinary letters, space, backspace, copy and paste keys reach the input while idle', async () => {
-    // The preceding unconfigured Alt/Shift chords belong to Windows and can
-    // enter its normal menu mode, just like the separate left-Alt scenario.
-    key('escape')
-    await delay(100)
-    const before = await page.evaluate(() => window.hotkeyEvidence.states.length)
-    const keyBefore = (await keyboardLog()).length
-    for (const name of ['a', 'space', 'b', 'backspace']) key(name)
-    key('escape') // Finish/cancel any in-progress Chinese IME composition.
-    await delay(100)
-    const copyText = (await input()).text
-    execFileSync('python', [helper, 'select', 'all', '--title', editorTitle, '--state', nativeState], { windowsHide: true })
-    key('control', 'down')
-    key('c')
-    assert.equal(await invoke('plugin:clipboard-manager|read_text'), copyText, 'Ctrl+C did not copy the selected fixture text')
-    key('v')
-    key('control', 'up')
-    await delay(200)
-    const received = (await keyboardLog()).slice(keyBefore)
-    for (const code of [0x41, 0x20, 0x42, 0x08, 0x43, 0x56]) {
-      // Chinese IMEs deliver VK_PROCESSKEY to EDIT. Resolve its original key
-      // from the scan code rather than treating IME processing as key loss.
-      assert.ok(received.some((event) => event.physicalKey === code && event.message === 0x100), `Ordinary key ${code} was lost`)
-    }
-    for (const code of [0x43, 0x56]) assert.ok(received.some((event) => event.key === code && event.message === 0x100 && event.control), `Ctrl shortcut ${code} lost its modifier`)
-    const events = await page.evaluate((start) => window.hotkeyEvidence.states.slice(start), before)
-    assert.ok(!events.some((event) => ['preparing', 'recording'].includes(event.state)))
-    assert.equal((await input()).text, copyText, 'Ctrl+V did not preserve the copied fixture text')
-    report.ordinaryKeysReceived = received
-  })
+  await check(
+    'Ordinary letters, space, backspace, copy and paste keys reach the input while idle',
+    async () => {
+      // The preceding unconfigured Alt/Shift chords belong to Windows and can
+      // enter its normal menu mode, just like the separate left-Alt scenario.
+      key('escape')
+      await delay(100)
+      const before = await page.evaluate(() => window.hotkeyEvidence.states.length)
+      const keyBefore = (await keyboardLog()).length
+      for (const name of ['a', 'space', 'b', 'backspace']) key(name)
+      key('escape') // Finish/cancel any in-progress Chinese IME composition.
+      await delay(100)
+      const copyText = (await input()).text
+      execFileSync(
+        'python',
+        [helper, 'select', 'all', '--title', editorTitle, '--state', nativeState],
+        { windowsHide: true },
+      )
+      key('control', 'down')
+      key('c')
+      assert.equal(
+        await invoke('plugin:clipboard-manager|read_text'),
+        copyText,
+        'Ctrl+C did not copy the selected fixture text',
+      )
+      key('v')
+      key('control', 'up')
+      await delay(200)
+      const received = (await keyboardLog()).slice(keyBefore)
+      for (const code of [0x41, 0x20, 0x42, 0x08, 0x43, 0x56]) {
+        // Chinese IMEs deliver VK_PROCESSKEY to EDIT. Resolve its original key
+        // from the scan code rather than treating IME processing as key loss.
+        assert.ok(
+          received.some((event) => event.physicalKey === code && event.message === 0x100),
+          `Ordinary key ${code} was lost`,
+        )
+      }
+      for (const code of [0x43, 0x56])
+        assert.ok(
+          received.some((event) => event.key === code && event.message === 0x100 && event.control),
+          `Ctrl shortcut ${code} lost its modifier`,
+        )
+      const events = await page.evaluate(
+        (start) => window.hotkeyEvidence.states.slice(start),
+        before,
+      )
+      assert.ok(!events.some((event) => ['preparing', 'recording'].includes(event.state)))
+      assert.equal(
+        (await input()).text,
+        copyText,
+        'Ctrl+V did not preserve the copied fixture text',
+      )
+      report.ordinaryKeysReceived = received
+    },
+  )
   const evidence = await page.evaluate(() => window.hotkeyEvidence)
   report.timeline = evidence.states
   report.pipelineErrors = evidence.errors

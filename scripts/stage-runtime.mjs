@@ -1,45 +1,53 @@
-import { mkdir, cp, rm } from 'node:fs/promises'
+import { mkdir, cp, mkdtemp, rename, rm, readFile } from 'node:fs/promises'
 import { basename, resolve, join } from 'node:path'
 
 const windows = process.platform === 'win32'
-const root = resolve(import.meta.dirname, '..'),
-  source = join(root, 'runtime'),
-  destination = join(root, windows ? 'runtime-bundle-windows' : 'runtime-bundle')
-if (!destination.startsWith(root + '/'.replace('/', process.platform === 'win32' ? '\\' : '/')))
-  throw new Error('Invalid staging path')
-await mkdir(destination, { recursive: true })
-// Remove the previous custom text adapter from the package staging directory.
-await rm(join(destination, 'polish.mjs'), { force: true })
-for (const name of [
-  'server.mjs',
-  'dsh.mjs',
-  'dictation-host.mjs',
-  'dictation-segments.mjs',
-  'dsh-dictation-worker.mjs',
-  'speech-engine.mjs',
-  'dictionary-conversion.mjs',
-  'pi-ai-text.mjs',
-  'models.mjs',
-  'llama.mjs',
-  'llm-proxy.mjs',
-  'package.json',
-  'dsh-provenance.json',
-  'opentypeless-provenance.json',
-  'opentypeless-zh-provenance.json',
-  'dsh-audio-provenance.json',
-])
-  await cp(join(source, name), join(destination, name))
-await cp(join(source, 'node_modules'), join(destination, 'node_modules'), {
-  recursive: true,
-  dereference: true,
-  filter: (path) => !windows || !basename(path).startsWith('sherpa-onnx-'),
-})
-await mkdir(join(destination, 'bin'), { recursive: true })
-const node = process.platform === 'win32' ? 'node.exe' : 'node'
-await cp(join(source, 'bin', node), join(destination, 'bin', node))
-if (!windows) await cp(join(source, 'bin/llama'), join(destination, 'bin/llama'), { recursive: true })
-await cp(join(source, 'licenses'), join(destination, 'licenses'), { recursive: true })
-await cp(join(root, 'LICENSE'), join(destination, 'licenses/OpenTypeless-LICENSE'))
-await cp(join(root, 'THIRD_PARTY.md'), join(destination, 'licenses/THIRD_PARTY.md'))
-// npm file dependencies are physical copies in this stage; no dependency on the source checkout.
-console.log('Staged independent local runtime for desktop packaging')
+const root = resolve(import.meta.dirname, '..')
+const source = join(root, 'runtime')
+const build = join(root, '.desktop-build')
+const destination = join(build, 'runtime')
+const executable = windows ? 'node.exe' : 'node'
+await mkdir(build, { recursive: true })
+const temporary = await mkdtemp(join(build, 'runtime-'))
+try {
+  const lock = JSON.parse(await readFile(join(source, 'package-lock.json'), 'utf8'))
+  await mkdir(join(temporary, 'node_modules'))
+  for (const [key, entry] of Object.entries(lock.packages)) {
+    if (
+      !key ||
+      (entry.os && !entry.os.includes(process.platform)) ||
+      (entry.cpu && !entry.cpu.includes(process.arch))
+    )
+      continue
+    if (windows && basename(key).startsWith('sherpa-onnx-')) continue
+    await cp(join(source, key), join(temporary, key), { recursive: true, dereference: true })
+  }
+  for (const name of [
+    'server.mjs',
+    'speech.mjs',
+    'speech-worker.mjs',
+    'speech-engine.mjs',
+    'speech-assets.json',
+    'dictation-host.mjs',
+    'dictation-segments.mjs',
+    'dictionary-conversion.mjs',
+    'pi-ai-text.mjs',
+    'models.mjs',
+    'package.json',
+    'opentypeless-provenance.json',
+  ])
+    await cp(join(source, name), join(temporary, name))
+  await mkdir(join(temporary, 'bin'))
+  await cp(join(source, 'bin', executable), join(temporary, 'bin', executable))
+  await mkdir(join(temporary, 'licenses'))
+  await cp(join(source, 'licenses/Node-LICENSE'), join(temporary, 'licenses/Node-LICENSE'))
+  for (const name of ['LICENSE', 'THIRD_PARTY.md', 'THIRD_PARTY_NOTICES.md'])
+    await cp(join(root, name), join(temporary, 'licenses', name))
+
+  // Replace only the generated package runtime so old dependency files cannot ship.
+  await rm(destination, { recursive: true, force: true })
+  await rename(temporary, destination)
+} finally {
+  await rm(temporary, { recursive: true, force: true })
+}
+console.log('Staged Easy Type runtime for desktop packaging')

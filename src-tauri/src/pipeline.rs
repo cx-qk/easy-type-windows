@@ -305,8 +305,7 @@ fn history_provider_kind(config: &storage::AppConfig) -> storage::HistoryProvide
         return storage::HistoryProviderKind::ManagedCloud;
     }
     if provider == "ollama"
-        || provider == "lfm-local"
-        || provider == "dsh-local"
+        || provider == "sensevoice-local"
         || provider == "apple-speech"
         || (provider == "custom-whisper"
             && (config.stt_custom_base_url.contains("localhost")
@@ -1209,14 +1208,14 @@ impl PipelineHandle {
             return Ok(());
         }
 
-        // Windows dictation always uses the on-device DSH recorder. Start capturing
+        // Windows dictation always uses the built-in microphone recorder. Start capturing
         // while settings and dictionary data are being read so early speech is queued.
         let early_capture = if cfg!(windows) {
             let mut capture_id = self.active_capture_id.lock().unwrap_or_else(|e| e.into_inner());
             if self.abort_flag.load(Ordering::SeqCst) {
                 return Ok(());
             }
-            match AudioCaptureHandle::start_for_provider(AudioConfig::default(), "dsh-local", &self.app_handle) {
+            match AudioCaptureHandle::start_for_provider(AudioConfig::default(), "sensevoice-local", &self.app_handle) {
                 Ok((handle, audio_rx)) => {
                     *capture_id = handle.browser_session_id().map(str::to_string);
                     Some((handle, audio_rx))
@@ -1241,7 +1240,7 @@ impl PipelineHandle {
         // Network providers validate their credentials before starting audio capture.
         let mut config_data = apply_pipeline_start_options(self.load_config().await, options);
         if cfg!(windows) {
-            config_data.stt_provider = "dsh-local".into();
+            config_data.stt_provider = "sensevoice-local".into();
             config_data.polish_enabled = false;
             config_data.llm_provider.clear();
             config_data.translate_enabled = false;
@@ -1833,7 +1832,7 @@ impl PipelineHandle {
                                 {
                                     let _ = app_handle.emit("dictation:preview", serde_json::json!({
                                         "sessionId": stt_control.id, "revision": revision,
-                                        "stable": stt::dsh_local::join_sections(stable), "current": current,
+                                        "stable": stt::sensevoice::join_sections(stable), "current": current,
                                     }));
                                 }
                             }
@@ -2141,40 +2140,47 @@ impl PipelineHandle {
 
         // ── Phase 2: LLM polish + output ───────────────────────────────
         #[cfg(windows)]
-        let polish_outcome = {
-            let mut cleaned = None;
-            let mut cleanup_elapsed = std::time::Duration::ZERO;
-            if let Some(control) = stt_control.as_ref().filter(|_| config.dictation_cleanup_enabled || config.dictation_conversion_enabled) {
-                let cleanup_start = std::time::Instant::now();
-                let result = tokio::select! {
-                    biased;
-                    _ = control.abort.notified() => return Ok(()),
-                    result = async {
-                        if config.dictation_cleanup_enabled {
-                            crate::local_runtime::cleanup_dictation(&raw_text, &config, &dictionary_words, &correction_rules).await.map(Some)
-                        } else {
-                            crate::local_runtime::convert_dictation_dictionary(&raw_text, &config, &dictionary_words).await
-                        }
-                    } => result,
-                };
-                if !should_finalize_stt_task(&self.abort_flag, &self.active_stt_session_id, control.id) {
-                    return Ok(());
+        let uses_dictation_model = true;
+        #[cfg(not(windows))]
+        let uses_dictation_model =
+            voice_intent.kind == crate::voice_intent::VoiceIntentKind::DictateInsert;
+        let mut cleaned = None;
+        let mut cleanup_elapsed = std::time::Duration::ZERO;
+        if let Some(control) = stt_control.as_ref().filter(|_| {
+            uses_dictation_model && (config.dictation_cleanup_enabled || config.dictation_conversion_enabled)
+        }) {
+            let cleanup_start = std::time::Instant::now();
+            let result = tokio::select! {
+                biased;
+                _ = control.abort.notified() => return Ok(()),
+                result = async {
+                    if config.dictation_cleanup_enabled {
+                        crate::local_runtime::cleanup_dictation(&raw_text, &config, &dictionary_words, &correction_rules).await.map(Some)
+                    } else {
+                        crate::local_runtime::convert_dictation_dictionary(&raw_text, &config, &dictionary_words).await
+                    }
+                } => result,
+            };
+            if !should_finalize_stt_task(&self.abort_flag, &self.active_stt_session_id, control.id) {
+                return Ok(());
+            }
+            cleanup_elapsed = cleanup_start.elapsed();
+            match result {
+                Ok(Some(text)) => {
+                    let _ = self.app_handle.emit("llm:chunk", &text);
+                    cleaned = Some(text);
                 }
-                cleanup_elapsed = cleanup_start.elapsed();
-                match result {
-                    Ok(Some(text)) => {
-                        let _ = self.app_handle.emit("llm:chunk", &text);
-                        cleaned = Some(text);
-                    }
-                    Ok(None) => {}
-                    Err(reason) => {
-                        let _ = self.app_handle.emit("pipeline:warning", serde_json::json!({
-                            "code": if config.dictation_cleanup_enabled { "dictation_cleanup_failed" } else { "dictionary_conversion_failed" },
-                            "details": reason,
-                        }));
-                    }
+                Ok(None) => {}
+                Err(reason) => {
+                    let _ = self.app_handle.emit("pipeline:warning", serde_json::json!({
+                        "code": if config.dictation_cleanup_enabled { "dictation_cleanup_failed" } else { "dictionary_conversion_failed" },
+                        "details": reason,
+                    }));
                 }
             }
+        }
+        #[cfg(windows)]
+        let polish_outcome = {
             let target = match dictation_target {
                 Some(lookup) => lookup.await.ok().flatten(),
                 None => None,
@@ -2187,8 +2193,28 @@ impl PipelineHandle {
             outcome
         };
         #[cfg(not(windows))]
-        let polish_outcome = self
-            .polish_text(PolishTextInput {
+        let polish_outcome = if uses_dictation_model {
+            let text = cleaned.unwrap_or_else(|| raw_text.clone());
+            let result = self.output_text(
+                &text, &app_ctx.profile.app_label, &app_ctx.target_guard, &config,
+            ).await;
+            if let Err(error) = &result {
+                let _ = self.app_handle.emit("pipeline:error", output_user_error(error));
+            }
+            let metadata = history_output_metadata_for_output_result(
+                result.as_ref(),
+                output::InsertionStrategy::from_config_value(&config.insertion_strategy)
+                    == output::InsertionStrategy::ClipboardCopyOnly,
+            );
+            PolishTextOutcome {
+                final_text: text,
+                llm_elapsed: cleanup_elapsed,
+                history_output_status: metadata.status,
+                history_output_error: metadata.error,
+                voice_execution: None,
+            }
+        } else {
+            self.polish_text(PolishTextInput {
                 raw_text: &raw_text,
                 voice_mode: _voice_mode,
                 config: &config,
@@ -2201,7 +2227,8 @@ impl PipelineHandle {
                 voice_intent,
                 popup_fallback_enabled: true,
             })
-            .await;
+            .await
+        };
         let final_text = polish_outcome.final_text;
         let llm_elapsed = polish_outcome.llm_elapsed;
 
@@ -3301,7 +3328,7 @@ impl PipelineHandle {
         let config = self.load_config().await;
 
         let stt_endpoint = match config.stt_provider.as_str() {
-            "dsh-local" => None,
+            "sensevoice-local" => None,
             "cloud" => {
                 let base = crate::api_base_url();
                 Some((format!("{}/api/proxy/stt", base), true))
@@ -3346,9 +3373,7 @@ impl PipelineHandle {
         };
 
         let llm_endpoint = if config.polish_enabled {
-            if config.llm_provider == "lfm-local" {
-                None
-            } else if config.llm_provider == "cloud" {
+            if config.llm_provider == "cloud" {
                 let base = crate::api_base_url();
                 Some((format!("{}/api/proxy/llm", base), true))
             } else {

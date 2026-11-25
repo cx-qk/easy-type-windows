@@ -1,7 +1,7 @@
 pub mod cloud;
 pub mod context_policy;
 pub mod model_capabilities;
-pub mod local_dictation;
+
 pub mod openai;
 pub mod prompt;
 pub mod protocol;
@@ -91,7 +91,7 @@ pub trait LlmProvider: Send + Sync {
 }
 
 pub fn provider_requires_api_key(provider: &str) -> bool {
-    !matches!(provider.trim().to_ascii_lowercase().as_str(), "ollama" | "lfm-local")
+    !matches!(provider.trim().to_ascii_lowercase().as_str(), "ollama")
 }
 
 pub fn has_usable_provider_credentials(provider: &str, api_key: &str) -> bool {

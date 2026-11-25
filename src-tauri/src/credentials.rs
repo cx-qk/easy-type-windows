@@ -302,7 +302,7 @@ pub fn resolve_stt_config_secret<V: CredentialSecretReader>(
     config: &AppConfig,
     vault: &V,
 ) -> Result<String> {
-    if config.stt_provider == "dsh-local" { return Ok(String::new()); }
+    if config.stt_provider == "sensevoice-local" { return Ok(String::new()); }
     let provider = stt_credential_provider(config);
     let legacy_secret = if provider == crate::stt::config::CUSTOM_WHISPER_PROVIDER {
         &config.stt_custom_api_key
@@ -317,7 +317,6 @@ pub fn resolve_llm_config_secret<V: CredentialSecretReader>(
     config: &AppConfig,
     vault: &V,
 ) -> Result<String> {
-    if config.llm_provider == "lfm-local" { return Ok(String::new()); }
     resolve_config_secret(&config.llm_api_key, "llm", &config.llm_provider, vault)
 }
 

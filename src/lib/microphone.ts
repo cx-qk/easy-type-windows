@@ -8,7 +8,7 @@ export function previouslySelectedMicrophone(): AppConfig['microphone_device'] {
     if (typeof value.id === 'string')
       return { id: value.id, label: typeof value.label === 'string' ? value.label : '' }
   } catch {
-    /* A missing or invalid preference uses the system input, as DSH does. */
+    /* A missing or invalid preference uses the system input, when necessary. */
   }
   return null
 }

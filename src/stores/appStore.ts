@@ -14,7 +14,7 @@ export type PipelineState =
 export type VoiceMode = 'dictate' | 'ask' | 'translate'
 
 export type SttProvider =
-  | 'dsh-local'
+  | 'sensevoice-local'
   | 'deepgram'
   | 'assemblyai'
   | 'aliyun-qwen3-asr'
@@ -29,7 +29,7 @@ export type SttProvider =
 
 export type AliyunQwenRegion = 'china-mainland' | 'international'
 export type LlmProvider =
-  | 'lfm-local'
+  | ''
   | 'zhipu'
   | 'deepseek'
   | 'siliconflow'
@@ -732,7 +732,7 @@ function syncHotkeyConfig(previous: AppConfig, partial: Partial<AppConfig>): App
 }
 
 const defaultConfig: AppConfig = {
-  stt_provider: 'dsh-local',
+  stt_provider: 'sensevoice-local',
   stt_api_key: '',
   stt_custom_api_key: '',
   stt_custom_preset: 'speaches',
@@ -741,11 +741,11 @@ const defaultConfig: AppConfig = {
   stt_volcengine_resource_id: 'volc.seedasr.sauc.duration',
   stt_aliyun_qwen_region: 'china-mainland',
   stt_language: 'multi',
-  llm_provider: 'lfm-local',
+  llm_provider: '',
   llm_api_key: '',
-  llm_model: 'LFM2.5-1.2B-Instruct',
-  llm_base_url: 'http://127.0.0.1',
-  polish_enabled: true,
+  llm_model: '',
+  llm_base_url: '',
+  polish_enabled: false,
   dictation_conversion_enabled: false,
   microphone_device: null,
   dictation_cleanup_enabled: false,

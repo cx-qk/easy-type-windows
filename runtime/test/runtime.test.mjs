@@ -2,12 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomBytes, createHash } from 'node:crypto'
+import { createServer } from 'node:http'
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
-import { matchesAsset, LocalModels, importSpeechModels } from '../models.mjs'
+import { matchesAsset, importSpeechModels } from '../models.mjs'
 
 test('OpenTypeless prompt assembly, context rules and chat protocol remain upstream originals', async () => {
   const manifest = JSON.parse(
@@ -19,40 +20,13 @@ test('OpenTypeless prompt assembly, context rules and chat protocol remain upstr
   }
 })
 
-test('DSH browser audio implementation is copied exactly from the original plugin', async () => {
-  const manifest = JSON.parse(
-    await readFile(new URL('../dsh-audio-provenance.json', import.meta.url)),
-  )
-  const source = await readFile(
-    new URL('../vendor/dsh-experimental-client-ui-voice-input/lib/client.js', import.meta.url),
-  )
-  const output = await readFile(new URL('../../src/vendor/dsh-audio.js', import.meta.url))
-  assert.equal(createHash('sha256').update(source).digest('hex'), manifest.sourceSha256)
-  assert.equal(createHash('sha256').update(output).digest('hex'), manifest.outputSha256)
-  const block = source.subarray(
-    source.indexOf('\t\t//#region lib/types/client/audio.js'),
-    source.indexOf('\t\t//#endregion', source.indexOf('\t\t//#region lib/types/client/audio.js')) +
-      '\t\t//#endregion'.length,
-  )
-  assert.equal(output.subarray(0, block.length).compare(block), 0)
-})
-
-test('vendored DSH sources are byte-for-byte identical to the imported installation', async () => {
-  const manifest = JSON.parse(await readFile(new URL('../dsh-provenance.json', import.meta.url)))
-  for (const file of manifest.files) {
-    const content = await readFile(new URL(`../${file.path}`, import.meta.url))
-    assert.equal(createHash('sha256').update(content).digest('hex'), file.sha256, file.path)
-  }
-})
 test('model imports reject incomplete or unpinned files before accepting them', async () => {
   const root = await mkdtemp(join(tmpdir(), 'easy-type-model-test-'))
   try {
     const fake = join(root, 'wrong.gguf')
     await writeFile(fake, 'invalid')
     assert.equal(await matchesAsset(fake, { bytes: 7, sha256: 'wrong' }), false)
-    const model = new LocalModels(root)
-    await assert.rejects(model.import(fake), /SHA-256/)
-    await assert.rejects(importSpeechModels(root, join(root, 'target')), /DSH asset/)
+    await assert.rejects(importSpeechModels(root, join(root, 'target')), /speech asset/)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -94,7 +68,64 @@ test(
       const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } })
       assert.equal(response.status, 200)
       const state = await response.json()
-      assert.equal(state.polish.phase, 'unprepared')
+      assert.ok(['checking', 'unprepared'].includes(state.speech.phase))
+      assert.equal(state.speechProvider.name, 'SenseVoiceSmall (INT8)')
+      assert.equal('polish' in state, false)
+      const removed = await fetch(new URL('/v1/chat/completions', url), {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + token },
+      })
+      assert.equal(removed.status, 404)
+      const fixture = createServer(async (req, res) => {
+        const chunks = []
+        for await (const chunk of req) chunks.push(chunk)
+        const { model, messages } = JSON.parse(Buffer.concat(chunks).toString())
+        if (
+          req.url !== '/v1/chat/completions' ||
+          req.headers.authorization !== 'Bearer fixture-key' ||
+          model !== 'fixture-model' ||
+          messages.at(-1).content !== '明天开会'
+        ) {
+          return res.writeHead(400).end()
+        }
+        const event = {
+          id: 'fixture',
+          object: 'chat.completion.chunk',
+          created: 42,
+          model,
+          choices: [
+            {
+              index: 0,
+              delta: { role: 'assistant', content: '明天开会。' },
+              finish_reason: 'stop',
+            },
+          ],
+        }
+        res
+          .writeHead(200, { 'content-type': 'text/event-stream' })
+          .end('data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n')
+      })
+      await new Promise((resolve) => fixture.listen(0, '127.0.0.1', resolve))
+      try {
+        const cleaned = await fetch(new URL('/dictation/cleanup', url), {
+          method: 'POST',
+          headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            systemPrompt: '补充标点。',
+            text: '明天开会',
+            connection: {
+              baseUrl: 'http://127.0.0.1:' + fixture.address().port + '/v1',
+              apiKey: 'fixture-key',
+              modelId: 'fixture-model',
+            },
+          }),
+        })
+        assert.equal(cleaned.status, 200, await cleaned.clone().text())
+        assert.deepEqual(await cleaned.json(), { text: '明天开会。' })
+      } finally {
+        fixture.closeAllConnections()
+        fixture.close()
+      }
       const exited = once(child, 'exit')
       child.stdin.end()
       assert.equal((await exited)[0], 0)

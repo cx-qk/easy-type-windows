@@ -18,6 +18,7 @@ runtime-bundle-windows/
 artifacts/
 
 # Build output
+/.desktop-build/
 dist
 dist-ssr
 

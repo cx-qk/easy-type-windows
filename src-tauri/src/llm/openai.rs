@@ -38,56 +38,37 @@ impl LlmProvider for OpenAiProvider {
         req: &PolishRequest,
         on_chunk: Option<&ChunkCallback>,
     ) -> Result<PolishResponse, AppError> {
-        let local_config;
-        let config = if config.provider == "lfm-local" {
-            let connection = crate::local_runtime::connection().await?;
-            local_config = LlmConfig {
-                api_key: connection.token,
-                base_url: format!("{}/v1", connection.url),
-                ..config.clone()
-            };
-            &local_config
-        } else { config };
-        let client = if config.provider == "lfm-local" {
-            Client::builder().no_proxy().build()?
-        } else { self.client.clone() };
         let has_selected_text = req
             .selected_text
             .as_ref()
             .is_some_and(|s| !s.trim().is_empty());
 
-        let local_dictation = super::local_dictation::applies(&config.provider, req);
-        let messages = if local_dictation {
-            super::local_dictation::messages(req)
-        } else {
-            let system_prompt = prompt::build_context_system_prompt(prompt::ContextPromptOptions {
-                context: &req.context,
-                dictionary: &req.dictionary,
-                correction_rules: &req.correction_rules,
-                polish_style: &req.polish_style,
-                personal_style_prompt: "",
-                mapped_scene_prompt: &req.mapped_scene_prompt,
-                active_scene_prompt: &req.active_scene_prompt,
-                polish_custom_prompt: &req.polish_custom_prompt,
-                translate_enabled: req.translate_enabled,
-                target_lang: &req.target_lang,
-                has_selected_text,
-                voice_intent: Some(&req.voice_intent),
-            });
+        let system_prompt = prompt::build_context_system_prompt(prompt::ContextPromptOptions {
+            context: &req.context,
+            dictionary: &req.dictionary,
+            correction_rules: &req.correction_rules,
+            polish_style: &req.polish_style,
+            personal_style_prompt: "",
+            mapped_scene_prompt: &req.mapped_scene_prompt,
+            active_scene_prompt: &req.active_scene_prompt,
+            polish_custom_prompt: &req.polish_custom_prompt,
+            translate_enabled: req.translate_enabled,
+            target_lang: &req.target_lang,
+            has_selected_text,
+            voice_intent: Some(&req.voice_intent),
+        });
 
-            let mut messages = vec![serde_json::json!({ "role": "system", "content": system_prompt })];
-            if has_selected_text {
-                messages.push(serde_json::json!({
-                    "role": "user",
-                    "content": format!("<selected_text>\n{}\n</selected_text>", req.selected_text.as_ref().unwrap())
-                }));
-            }
+        let mut messages = vec![serde_json::json!({ "role": "system", "content": system_prompt })];
+        if has_selected_text {
             messages.push(serde_json::json!({
                 "role": "user",
-                "content": format!("<transcription>\n{}\n</transcription>", req.raw_text)
+                "content": format!("<selected_text>\n{}\n</selected_text>", req.selected_text.as_ref().unwrap())
             }));
-            messages
-        };
+        }
+        messages.push(serde_json::json!({
+            "role": "user",
+            "content": format!("<transcription>\n{}\n</transcription>", req.raw_text)
+        }));
 
         let api_kind = protocol::detect_api_kind(&config.provider, &config.base_url);
         let endpoint = protocol::chat_endpoint(&config.provider, &config.base_url)
@@ -124,7 +105,7 @@ impl LlmProvider for OpenAiProvider {
         let mut attempt = 0u32;
 
         loop {
-            let request = client
+            let request = self.client
                 .post(&endpoint)
                 .header("Content-Type", "application/json");
             match protocol::apply_auth_headers(

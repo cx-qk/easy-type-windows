@@ -1,0 +1,165 @@
+import { useEffect } from 'react'
+import { listen } from '@tauri-apps/api/event'
+import { invoke } from '@tauri-apps/api/core'
+import { Recording, audioBase64 } from '../lib/speechAudio'
+import { previouslySelectedMicrophone } from '../lib/microphone'
+import { PcmRecording, preparePcmContext } from '../lib/pcmRecording'
+import { isWindowsPlatform, useAppStore } from '../stores/appStore'
+
+interface Request {
+  id: string
+  action: 'start' | 'stop' | 'cancel'
+  maxSeconds?: number
+  pcm?: boolean
+}
+interface Session {
+  recording: Recording | PcmRecording
+  starting: Promise<void>
+  ending: boolean
+  meter?: ReturnType<typeof setInterval>
+}
+
+// The hidden-capable main WebView owns the microphone and capture lifecycle.
+export function useSpeechCapture() {
+  useEffect(() => {
+    const sessions = new Map<string, Session>()
+    let disposed = false
+    let preparedContext: Promise<AudioContext> | undefined
+    const warmAudio = () => {
+      if (
+        disposed ||
+        preparedContext ||
+        !isWindowsPlatform() ||
+        typeof AudioContext === 'undefined'
+      )
+        return
+      const preparing = preparePcmContext()
+      preparedContext = preparing
+      void preparing.catch(() => {
+        if (preparedContext === preparing) preparedContext = undefined
+      })
+    }
+    const takePreparedContext = () => {
+      const prepared = preparedContext
+      preparedContext = undefined
+      return prepared
+    }
+    const fail = async (id: string, error: unknown) => {
+      const session = sessions.get(id)
+      // A cancelled or replaced acquisition may reject after its successor starts.
+      // Its native session was already released by cancellation; do not report it again.
+      if (!session) return
+      session.ending = true
+      sessions.delete(id)
+      clearInterval(session.meter)
+      await session.recording.dispose().catch(() => {})
+      warmAudio()
+      const kind = error instanceof Error && 'kind' in error ? String(error.kind) : ''
+      const message =
+        kind === 'permission'
+          ? '请允许 Easy Type 使用麦克风'
+          : kind === 'deviceMissing'
+            ? '没有找到所选麦克风'
+            : String(error)
+      await invoke('speech_capture_failed', { id, error: message })
+    }
+    const handle = async ({ id, action, maxSeconds = 131, pcm = false }: Request) => {
+      if (action === 'start') {
+        if (disposed || sessions.has(id)) return
+        const savedDevice = useAppStore.getState().savedConfig?.microphone_device
+        const device = (savedDevice ?? previouslySelectedMicrophone())?.id ?? ''
+        const recording = pcm
+          ? new PcmRecording(
+              device,
+              async (packet) => {
+                await invoke('speech_capture_pcm', {
+                  id,
+                  sequence: packet.sequence,
+                  offset: packet.offset,
+                  audioBase64: audioBase64(new Uint8Array(packet.pcm)),
+                })
+              },
+              maxSeconds,
+              takePreparedContext,
+            )
+          : new Recording(device, maxSeconds)
+        const session: Session = { recording, starting: Promise.resolve(), ending: false }
+        sessions.set(id, session)
+        session.starting = recording.start((error) => {
+          void fail(id, error)
+        })
+        await session.starting
+        if (disposed || sessions.get(id) !== session) {
+          await recording.dispose()
+          return
+        }
+        if (session.ending) return
+        await invoke('speech_capture_ready', { id })
+        // IPC acknowledgement can settle after a stop/cancel event or unmount.
+        if (disposed || session.ending || sessions.get(id) !== session) return
+        session.meter = setInterval(() => {
+          void invoke('speech_capture_volume', { id, volume: recording.amplitude() }).catch(
+            () => {},
+          )
+        }, 50)
+      } else {
+        const session = sessions.get(id)
+        if (!session) return
+        if (session.ending && action !== 'cancel') return
+        session.ending = true
+        clearInterval(session.meter)
+        if (action === 'cancel') {
+          sessions.delete(id)
+          await session.recording.dispose()
+          warmAudio()
+          return
+        }
+        try {
+          await session.starting
+          clearInterval(session.meter)
+          if (disposed || sessions.get(id) !== session) return
+          if (session.recording instanceof PcmRecording) {
+            const samples = await session.recording.stop()
+            if (disposed || sessions.get(id) !== session) return
+            await invoke('speech_capture_end', { id, samples })
+          } else {
+            const wav = await session.recording.stop()
+            if (disposed || sessions.get(id) !== session) return
+            await invoke('speech_capture_complete', { id, wavBase64: audioBase64(wav) })
+          }
+        } catch (error) {
+          await fail(id, error)
+        } finally {
+          clearInterval(session.meter)
+          await session.recording.dispose().catch(() => {})
+          if (sessions.get(id) === session) sessions.delete(id)
+          warmAudio()
+        }
+      }
+    }
+    const ready = listen<Request>('speech:capture', (event) => {
+      void handle(event.payload).catch((error) => fail(event.payload.id, error))
+    })
+    void ready
+      .then(async () => {
+        if (!disposed) {
+          await invoke('speech_capture_host_ready')
+          warmAudio()
+        }
+      })
+      .catch(console.error)
+    return () => {
+      disposed = true
+      void takePreparedContext()
+        ?.then((context) => context.close())
+        .catch(() => {})
+      void ready.then((unlisten) => unlisten())
+      for (const session of sessions.values()) {
+        session.ending = true
+        clearInterval(session.meter)
+        void session.recording.dispose().catch(() => {})
+      }
+      sessions.clear()
+    }
+  }, [])
+}

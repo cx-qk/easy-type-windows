@@ -5,7 +5,7 @@ pub mod capabilities;
 pub mod cloud;
 pub mod config;
 pub mod deepgram;
-pub mod dsh_local;
+pub mod sensevoice;
 pub(crate) mod dictation_dictionary;
 pub mod managed_audio;
 pub mod volcengine;
@@ -78,7 +78,7 @@ pub fn create_provider(
     client: Option<reqwest::Client>,
 ) -> Result<Box<dyn SttProvider>, AppError> {
     match provider_name {
-        "dsh-local" => Ok(Box::new(dsh_local::DshLocalProvider::default())),
+        "sensevoice-local" => Ok(Box::new(sensevoice::SenseVoiceProvider::default())),
         "cloud" => {
             let api_base_url = crate::api_base_url();
             Ok(match client {

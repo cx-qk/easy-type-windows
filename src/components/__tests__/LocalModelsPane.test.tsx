@@ -2,15 +2,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
 import { LocalModelsPane } from '../LocalModelsPane'
-import { LocalPolishPane } from '../Settings/LocalPolishPane'
+import { DictationPolishPane } from '../Settings/DictationPolishPane'
 import { useAppStore } from '../../stores/appStore'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 const unprepared = {
   speech: { phase: 'unprepared' },
-  polish: { phase: 'unprepared' },
+
   modelDirectory: '/local/models',
-  llamaRunning: false,
 }
 beforeEach(() => {
   vi.mocked(invoke).mockReset()
@@ -24,12 +23,14 @@ afterEach(() => {
   vi.useRealTimers()
 })
 describe('local model preparation and recovery', () => {
-  it('prepares both models through the native host without any credentials form', async () => {
+  it('prepares speech through the native host without any credentials form', async () => {
     render(<LocalModelsPane />)
-    const button = await screen.findByRole('button', { name: '准备全部模型' })
+    const button = await screen.findByRole('button', { name: '下载并准备' })
     expect(button).toBeEnabled()
     fireEvent.click(button)
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('prepare_local_models', undefined))
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('prepare_local_models', { component: 'speech' }),
+    )
     expect(screen.queryByLabelText(/API/)).toBeNull()
   })
   it('shows a real failure and retries only the requested component', async () => {
@@ -40,18 +41,10 @@ describe('local model preparation and recovery', () => {
     )
     render(<LocalModelsPane />)
     expect(await screen.findByRole('alert')).toHaveTextContent('Model checksum mismatch')
-    fireEvent.click(screen.getAllByRole('button', { name: '下载 / 重试' })[0])
+    fireEvent.click(screen.getAllByRole('button', { name: '重新准备' })[0])
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith('prepare_local_models', { component: 'speech' }),
     )
-  })
-  it('keeps model paths literal when importing an existing GGUF', async () => {
-    render(<LocalModelsPane showDetails />)
-    await screen.findByText('/local/models')
-    const path = 'C:\\模型文件\\LFM 2.5.gguf'
-    fireEvent.change(screen.getByLabelText('GGUF 文件完整路径'), { target: { value: path } })
-    fireEvent.click(screen.getAllByRole('button', { name: '校验并导入' })[0])
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('import_local_polish_model', { path }))
   })
   it('keeps speech readiness, installed components, and the data directory in one card', async () => {
     vi.mocked(invoke).mockResolvedValue({
@@ -59,15 +52,16 @@ describe('local model preparation and recovery', () => {
       speech: { phase: 'standby' },
       speechComponents: { engine: true, sensevoice: true, vad: true },
     })
-    render(<LocalModelsPane speechOnly showDetails />)
+    render(<LocalModelsPane showDetails />)
     const card = within(screen.getByRole('region', { name: '本地语音组件' }))
     expect(await card.findAllByText('已安装')).toHaveLength(3)
     expect(card.getByText('已就绪')).toBeInTheDocument()
-    expect(card.getByText('/local/models')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /准备|取消/ })).toBeNull()
     expect(screen.queryByText(/导入/)).toBeNull()
     fireEvent.click(card.getByRole('button', { name: '打开数据目录' }))
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('open_desktop_data_directory', undefined))
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('open_desktop_data_directory', undefined),
+    )
   })
   it('stops polling when the settings pane closes', async () => {
     vi.useFakeTimers()
@@ -82,11 +76,11 @@ describe('local model preparation and recovery', () => {
     })
     expect(vi.mocked(invoke).mock.calls.length).toBe(count)
   })
-  it('lets the user choose raw transcription without changing the local providers', async () => {
-    render(<LocalPolishPane />)
-    fireEvent.click(screen.getByRole('checkbox', { name: '自动整理文字' }))
-    expect(useAppStore.getState().config.polish_enabled).toBe(false)
-    expect(useAppStore.getState().config.stt_provider).toBe('dsh-local')
-    expect(useAppStore.getState().config.llm_provider).toBe('lfm-local')
+  it('switches on optional cleanup and keeps on-device recognition', async () => {
+    render(<DictationPolishPane />)
+    fireEvent.click(screen.getByRole('checkbox', { name: '听写整理' }))
+    expect(useAppStore.getState().config.dictation_cleanup_enabled).toBe(true)
+    expect(useAppStore.getState().config.stt_provider).toBe('sensevoice-local')
+    expect(useAppStore.getState().config.llm_provider).toBe('')
   })
 })

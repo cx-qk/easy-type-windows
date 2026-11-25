@@ -100,7 +100,7 @@
       }
     },
     "resources": {
-      "../runtime-bundle/": "runtime/"
+      "../.desktop-build/runtime/": "runtime/"
     }
   }
 }

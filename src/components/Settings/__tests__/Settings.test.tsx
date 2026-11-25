@@ -698,8 +698,8 @@ describe('Settings tab 切换', () => {
   it('点击 AI Polish 后显示 LLM provider 字段', () => {
     renderSettings()
     clickSidebarItem('settings.aiPolish')
-    // LLM pane 也含 provider，但还含 enableAiPolish toggle
-    expect(screen.getByRole('checkbox', { name: '自动整理文字' })).toBeDefined()
+    expect(screen.getByRole('checkbox', { name: '听写整理' })).toBeDefined()
+    expect(screen.getByRole('combobox', { name: '服务商' })).toBeDefined()
     expect(screen.queryByText('settings.askAnything')).toBeNull()
   })
 
@@ -727,7 +727,7 @@ describe('Settings tab 切换', () => {
   it('可以在多个 tab 之间来回切换', () => {
     renderSettings()
     clickSidebarItem('settings.aiPolish')
-    expect(screen.getByRole('checkbox', { name: '自动整理文字' })).toBeDefined()
+    expect(screen.getByRole('checkbox', { name: '听写整理' })).toBeDefined()
 
     clickSidebarItem('settings.general')
     expect(screen.getByText('settings.hotkey')).toBeDefined()
@@ -736,7 +736,7 @@ describe('Settings tab 切换', () => {
   it('切换到 Scenes 后不会残留上一个设置页内容', () => {
     renderSettings()
     clickSidebarItem('settings.aiPolish')
-    expect(screen.getByRole('checkbox', { name: '自动整理文字' })).toBeDefined()
+    expect(screen.getByRole('checkbox', { name: '听写整理' })).toBeDefined()
 
     clickSidebarItem('settings.general')
     expect(screen.getByText('settings.hotkey')).toBeDefined()
@@ -747,7 +747,7 @@ describe('Settings tab 切换', () => {
     expect(screen.getByText('scenes.myScenes')).toBeDefined()
     expect(screen.queryByText('settings.askAnything')).toBeNull()
     expect(screen.queryByText('settings.hotkey')).toBeNull()
-    expect(screen.queryByRole('checkbox', { name: '自动整理文字' })).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: '听写整理' })).toBeNull()
   })
 
   it('切换 tab 后 title bar 更新', () => {

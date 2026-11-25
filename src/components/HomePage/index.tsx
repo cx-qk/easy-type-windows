@@ -176,7 +176,7 @@ export function HomePage() {
           </CardContent>
         </Card>
       )}
-      <LocalModelsPane speechOnly={dictationOnly} />
+      <LocalModelsPane />
     </div>
   )
 }

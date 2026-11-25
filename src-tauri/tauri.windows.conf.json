@@ -1,8 +1,0 @@
-{
-  "bundle": {
-    "resources": {
-      "../runtime-bundle/": null,
-      "../runtime-bundle-windows/": "runtime/"
-    }
-  }
-}

@@ -401,7 +401,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            stt_provider: "dsh-local".to_string(),
+            stt_provider: "sensevoice-local".to_string(),
             stt_api_key: String::new(),
             stt_custom_api_key: String::new(),
             stt_language: "multi".to_string(),
@@ -412,11 +412,11 @@ impl Default for AppConfig {
                 .to_string(),
             stt_aliyun_qwen_region:
                 crate::stt::aliyun_qwen3_asr::ALIYUN_QWEN3_ASR_REGION_CHINA_MAINLAND.to_string(),
-            llm_provider: "lfm-local".to_string(),
+            llm_provider: String::new(),
             llm_api_key: String::new(),
-            llm_model: "LFM2.5-1.2B-Instruct".to_string(),
-            llm_base_url: "http://127.0.0.1".to_string(),
-            polish_enabled: true,
+            llm_model: String::new(),
+            llm_base_url: String::new(),
+            polish_enabled: false,
             dictation_conversion_enabled: false,
             microphone_device: None,
             dictation_cleanup_enabled: false,
@@ -568,6 +568,15 @@ impl AppConfig {
     }
 
     pub(crate) fn normalize_values(&mut self) {
+        if self.stt_provider == "dsh-local" {
+            self.stt_provider = "sensevoice-local".to_string();
+        }
+        if self.llm_provider == "lfm-local" {
+            self.llm_provider.clear();
+            self.llm_model.clear();
+            self.llm_base_url.clear();
+            self.polish_enabled = false;
+        }
         if !matches!(
             self.stt_aliyun_qwen_region.as_str(),
             crate::stt::aliyun_qwen3_asr::ALIYUN_QWEN3_ASR_REGION_CHINA_MAINLAND
@@ -2223,6 +2232,27 @@ mod tests {
             config.stt_aliyun_qwen_region,
             crate::stt::aliyun_qwen3_asr::ALIYUN_QWEN3_ASR_REGION_CHINA_MAINLAND
         );
+    }
+
+    #[test]
+    fn saved_local_model_choices_migrate_to_speech_and_configured_api() {
+        let config = AppConfig::from_stored_value(serde_json::json!({
+            "stt_provider": "dsh-local",
+            "llm_provider": "lfm-local",
+            "llm_model": "old-model",
+            "llm_base_url": "http://127.0.0.1",
+            "polish_enabled": true,
+            "dictation_cleanup_enabled": true,
+            "dictation_cleanup_base_url": "https://example.com/v1",
+            "dictation_cleanup_model": "my-model",
+        })).unwrap();
+
+        assert_eq!(config.stt_provider, "sensevoice-local");
+        assert!(config.llm_provider.is_empty());
+        assert!(!config.polish_enabled);
+        assert!(config.dictation_cleanup_enabled);
+        assert_eq!(config.dictation_cleanup_base_url, "https://example.com/v1");
+        assert_eq!(config.dictation_cleanup_model, "my-model");
     }
 
     #[test]

@@ -2,27 +2,6 @@ use crate::credentials::{resolve_config_secret, SystemCredentialVault};
 use crate::SessionTokenStore;
 use crate::{api_base_url, with_desktop_client_version};
 
-async fn check_local_polish() -> Result<(), String> {
-    use crate::llm::{LlmProvider, LlmConfig, PolishRequest};
-    use crate::voice_intent::{VoiceIntent, VoiceIntentKind, VoiceOutputPlacement};
-    let config = LlmConfig { provider: "lfm-local".into(), model: "LFM2.5-1.2B-Instruct".into(), ..LlmConfig::default() };
-    let request = PolishRequest {
-        raw_text: "明天下午开会".into(),
-        context: crate::app_detector::types::ContextProfile::general_native().summary(),
-        dictionary: vec![], correction_rules: vec![], polish_style: "default".into(),
-        mapped_scene_prompt: String::new(), active_scene_prompt: String::new(),
-        polish_custom_prompt: String::new(), translate_enabled: false,
-        target_lang: String::new(), selected_text: None, operation_id: None,
-        voice_intent: VoiceIntent::from_parts(VoiceIntentKind::DictateInsert,
-            VoiceOutputPlacement::InsertAtCursor, 1.0, None, None, None, None)
-            .map_err(|e| format!("{e:?}"))?,
-    };
-    let sink: crate::llm::ChunkCallback = Box::new(|_| {});
-    crate::llm::openai::OpenAiProvider::new().polish(&config, &request, Some(&sink))
-        .await.map_err(|e| e.to_string())?;
-    Ok(())
-}
-
 #[tauri::command]
 pub fn get_llm_model_capability(
     provider: String,
@@ -88,10 +67,6 @@ pub async fn test_llm_connection(
     client: tauri::State<'_, reqwest::Client>,
 ) -> Result<bool, String> {
     if cfg!(windows) { return Err("Only speech transcription is available".into()); }
-    if provider == "lfm-local" {
-        check_local_polish().await?;
-        return Ok(true);
-    }
     if provider.is_empty() {
         return Ok(false);
     }
@@ -316,11 +291,6 @@ pub async fn bench_llm_connection(
     client: tauri::State<'_, reqwest::Client>,
 ) -> Result<u32, String> {
     if cfg!(windows) { return Err("Only speech transcription is available".into()); }
-    if provider == "lfm-local" {
-        let started = std::time::Instant::now();
-        check_local_polish().await?;
-        return Ok(started.elapsed().as_millis().min(u32::MAX as u128) as u32);
-    }
     if provider.is_empty() {
         return Err("No provider specified".to_string());
     }

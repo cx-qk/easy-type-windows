@@ -1,16 +1,105 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, stat, rename, rm, copyFile, readFile } from 'node:fs/promises'
+import { mkdir, stat, rename, rm, copyFile, mkdtemp } from 'node:fs/promises'
 import { join } from 'node:path'
+import speechAssets from './speech-assets.json' with { type: 'json' }
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 
-export const LFM = Object.freeze({
-  name: 'LFM2.5-1.2B-Instruct-Q4_K_M.gguf',
-  bytes: 730895168,
-  sha256: 'b1b3de114215d9507409a662a501a631095a479a419584e8a2ded6304b19b4f5',
-  path: '/LiquidAI/LFM2.5-1.2B-Instruct-GGUF/resolve/8ed288026e23958ad9dfa92d53ed773a8eee7125/LFM2.5-1.2B-Instruct-Q4_K_M.gguf',
-})
+export const downloadSources = [
+  'https://huggingface.co',
+  'https://hf-mirror.com',
+  'https://modelscope.cn',
+]
+const mirrorRepo = 'WEAAEW/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17'
+const resources = [
+  ['model', 'models/sensevoice-onnx', speechAssets.models.int8],
+  ['tokens', 'models/sensevoice-onnx', speechAssets.tokens],
+  ['vad', 'models/silero', speechAssets.vad],
+]
+
+export async function checkSpeechModels(root) {
+  return Object.fromEntries(
+    await Promise.all(
+      resources.map(async ([key, directory, asset]) => [
+        key,
+        await matchesAsset(join(root, directory, asset.name), asset),
+      ]),
+    ),
+  )
+}
+
+export const speechModelPaths = (root) =>
+  Object.fromEntries(
+    resources.map(([key, directory, asset]) => [key, join(root, directory, asset.name)]),
+  )
+
+function downloadUrl(origin, key, asset) {
+  if (origin !== 'https://modelscope.cn') return new URL(new URL(asset.url).pathname, origin)
+  if (key === 'vad') return new URL(new URL(asset.url).pathname, 'https://hf-mirror.com')
+  return new URL('/models/' + mirrorRepo + '/resolve/master/' + asset.name, origin)
+}
+
+export async function downloadSpeechModels(root, existing, source, signal, progress) {
+  const origins = source ? [source] : downloadSources
+  const totalBytes = resources.reduce((sum, [, , asset]) => sum + asset.bytes, 0)
+  let completed = 0
+  for (const [key, directory, asset] of resources) {
+    signal.throwIfAborted()
+    if (existing[key]) {
+      completed += asset.bytes
+      continue
+    }
+    const folder = join(root, directory)
+    await mkdir(folder, { recursive: true })
+    const staging = await mkdtemp(join(folder, 'download-'))
+    const temporary = join(staging, asset.name)
+    try {
+      let lastError
+      for (const origin of origins) {
+        try {
+          const request = AbortSignal.any([signal, AbortSignal.timeout(300_000)])
+          const response = await fetch(downloadUrl(origin, key, asset), { signal: request })
+          if (!response.ok || !response.body) throw new Error('HTTP ' + response.status)
+          const hash = createHash('sha256')
+          let received = 0
+          const meter = new Transform({
+            transform(chunk, _, callback) {
+              received += chunk.length
+              if (received > asset.bytes) return callback(new Error('语音文件超过预期大小'))
+              hash.update(chunk)
+              progress({
+                phase: 'downloading',
+                resource: asset.name,
+                totalBytes,
+                completedBytes: completed + received,
+              })
+              callback(null, chunk)
+            },
+          })
+          await pipeline(Readable.fromWeb(response.body), meter, createWriteStream(temporary), {
+            signal: request,
+          })
+          if (received !== asset.bytes || hash.digest('hex') !== asset.sha256)
+            throw new Error('语音文件校验失败')
+          signal.throwIfAborted()
+          await rename(temporary, join(folder, asset.name))
+          completed += received
+          lastError = undefined
+          break
+        } catch (error) {
+          signal.throwIfAborted()
+          lastError = error
+        }
+      }
+      if (lastError) throw lastError
+    } finally {
+      // The operation owns this unique staging directory inside the model folder.
+      await rm(staging, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+}
+
 export async function matchesAsset(path, asset) {
   try {
     if ((await stat(path)).size !== asset.bytes) return false
@@ -21,19 +110,8 @@ export async function matchesAsset(path, asset) {
     return false
   }
 }
-export async function readSpeechAssets() {
-  return JSON.parse(
-    await readFile(
-      new URL(
-        '../runtime/assets.json',
-        import.meta.resolve('@deepseek-ai/dsh-experimental-speech-to-text-sensevoice'),
-      ),
-      'utf8',
-    ),
-  )
-}
 export async function importSpeechModels(source, destination) {
-  const lock = await readSpeechAssets()
+  const lock = speechAssets
   const files = [
     [lock.models.int8, 'models/sensevoice-onnx'],
     [lock.tokens, 'models/sensevoice-onnx'],
@@ -48,7 +126,7 @@ export async function importSpeechModels(source, destination) {
         found = path
         break
       }
-    if (!found) throw new Error(`Missing or mismatched DSH asset: ${asset.name}`)
+    if (!found) throw new Error(`Missing or mismatched speech asset: ${asset.name}`)
     checked.push({ source: found, directory: join(destination, subdir), name: asset.name })
   }
   for (const file of checked) {
@@ -57,85 +135,5 @@ export async function importSpeechModels(source, destination) {
     if (file.source === target) continue
     await copyFile(file.source, `${target}.import`)
     await rename(`${target}.import`, target)
-  }
-}
-export class LocalModels {
-  state = { phase: 'checking', completedBytes: 0, totalBytes: LFM.bytes }
-  task = null
-  constructor(dataRoot) {
-    this.directory = join(dataRoot, 'models/lfm')
-    this.path = join(this.directory, LFM.name)
-  }
-  async inspect() {
-    this.state = {
-      ...this.state,
-      phase: (await matchesAsset(this.path, LFM)) ? 'ready' : 'unprepared',
-    }
-  }
-  prepare() {
-    if (this.task || this.state.phase === 'ready') return
-    this.abort = new AbortController()
-    this.state = { phase: 'downloading', completedBytes: 0, totalBytes: LFM.bytes }
-    this.task = this.download(this.abort.signal)
-      .catch((error) => {
-        this.state = {
-          ...this.state,
-          phase: this.abort.signal.aborted ? 'cancelled' : 'failed',
-          message: error.message,
-        }
-      })
-      .finally(() => {
-        this.task = null
-      })
-  }
-  async cancel() {
-    this.abort?.abort()
-    await this.task
-  }
-  async import(source) {
-    if (this.task) throw new Error('Cancel the active download before importing')
-    if (!(await matchesAsset(source, LFM)))
-      throw new Error('Model size or SHA-256 does not match the pinned LFM model')
-    await mkdir(this.directory, { recursive: true })
-    const temp = `${this.path}.import`
-    await copyFile(source, temp)
-    await rename(temp, this.path)
-    this.state = { phase: 'ready', completedBytes: LFM.bytes, totalBytes: LFM.bytes }
-  }
-  async download(signal) {
-    await mkdir(this.directory, { recursive: true })
-    const temp = `${this.path}.partial`
-    let lastError
-    for (const origin of ['https://huggingface.co', 'https://hf-mirror.com']) {
-      signal.throwIfAborted()
-      try {
-        const response = await fetch(origin + LFM.path, { signal })
-        if (!response.ok || !response.body)
-          throw new Error(`Model download HTTP ${response.status}`)
-        const hash = createHash('sha256')
-        this.state = { phase: 'downloading', completedBytes: 0, totalBytes: LFM.bytes }
-        const progress = new Transform({
-          transform: (chunk, _, callback) => {
-            hash.update(chunk)
-            this.state.completedBytes += chunk.length
-            callback(null, chunk)
-          },
-        })
-        await pipeline(Readable.fromWeb(response.body), progress, createWriteStream(temp), {
-          signal,
-        })
-        this.state.phase = 'checking'
-        if (this.state.completedBytes !== LFM.bytes || hash.digest('hex') !== LFM.sha256)
-          throw new Error('Model SHA-256 verification failed')
-        await rename(temp, this.path)
-        this.state.phase = 'ready'
-        return
-      } catch (error) {
-        lastError = error
-        await rm(temp, { force: true })
-        signal.throwIfAborted()
-      }
-    }
-    throw lastError
   }
 }

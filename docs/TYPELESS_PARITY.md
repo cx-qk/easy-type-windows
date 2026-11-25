@@ -1,5 +1,7 @@
 # Typeless 功能对齐执行表
 
+> 这份文档记录早期版本。当前安装、模型配置与验收命令见 [项目说明](../README.md)。
+
 更新：2026-11-15。范围：优先修复普通打字或快捷键被吞，再核验右 Alt 与录音。保留 DSH 原识别与 LFM2.5-1.2B-Instruct；本地普通听写按本轮要求接入 OpenTypeless 中文原文提示词，来源见 `runtime/opentypeless-zh-provenance.json`。
 
 ## 对照依据

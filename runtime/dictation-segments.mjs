@@ -52,16 +52,17 @@ export class DictationSegments {
     while (!this.vad.isEmpty()) {
       const segment = this.vad.front(false)
       this.vad.pop()
-      // DSH compensates for a cold detector on the first segment. Later
+      // The first segment includes onset padding for the cold detector. Later
       // segments keep their VAD landmarks so silence does not skew mixed speech.
       const padding = this.segments.length === 0 ? this.preRoll : 0
       const start = Math.max(this.consumed, segment.start - padding)
       const vadEnd = segment.start + segment.samples.length
       let end = Math.min(this.length, vadEnd)
       if (finishing && this.speechStart !== null) end = this.length
-      const fromVad = start >= segment.start && end <= vadEnd
-        ? segment.samples.subarray(start - segment.start, end - segment.start)
-        : undefined
+      const fromVad =
+        start >= segment.start && end <= vadEnd
+          ? segment.samples.subarray(start - segment.start, end - segment.start)
+          : undefined
       this.seal(start, end, fromVad)
       this.speechStart = null
     }

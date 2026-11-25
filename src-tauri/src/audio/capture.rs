@@ -101,7 +101,7 @@ impl AudioCaptureHandle {
     }
 
     pub fn start_for_provider(config: AudioConfig, provider: &str, app: &tauri::AppHandle) -> Result<(Self, mpsc::Receiver<Vec<u8>>)> {
-        if provider != "dsh-local" { return Self::start(config); }
+        if provider != "sensevoice-local" { return Self::start(config); }
         let (audio_tx, audio_rx) = mpsc::channel(if cfg!(windows) { 40 } else { 1 });
         let (notifier, waiter) = capture_startup_channel();
         let volume = Arc::new(Mutex::new(0.0));

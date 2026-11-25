@@ -161,7 +161,7 @@ fn capability(
 
 fn static_provider_capability(provider_id: &str) -> SttRecordingCapability {
     match provider_id {
-        "dsh-local" => capability(provider_id, SttTransport::LocalBuffered,
+        "sensevoice-local" => capability(provider_id, SttTransport::LocalBuffered,
             131, 131, Some(4 * 1024 * 1024), RecordingLimitSource::ClientBuffer,
             "recordingLimits.reasons.clientBuffer"),
         "glm-asr" => capability(

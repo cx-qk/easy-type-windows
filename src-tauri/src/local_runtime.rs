@@ -1,4 +1,4 @@
-//! Desktop adapter for local DSH dictation and bundled llama.cpp.
+//! Desktop adapter for on-device speech and configured text models.
 use crate::credentials::{CredentialSecretReader, CredentialVault, SystemCredentialVault};
 use crate::error::AppError;
 use serde_json::{json, Value};
@@ -52,7 +52,7 @@ fn connect_blocking() -> Result<Connection, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000).env("EASY_TYPE_DICTATION_ONLY", "1");
+        command.creation_flags(0x08000000);
     }
     let mut child = command.spawn().map_err(|e| format!("Cannot start local runtime: {e}"))?;
     let stdout = child.stdout.take().ok_or("Local runtime stdout unavailable")?;
@@ -287,7 +287,7 @@ pub fn shutdown() {
     if let Some(host) = HOST.get() {
         if let Ok(mut running) = host.process.lock() {
             if let Some((mut child, _)) = running.take() {
-                // EOF closes the original DSH managed subprocess range and llama child.
+                // EOF closes the speech worker and the local runtime.
                 drop(child.stdin.take());
                 std::thread::spawn(move || {
                     for _ in 0..50 {
@@ -310,8 +310,6 @@ pub async fn prepare_local_models(component: Option<String>, download_source: Op
 }
 #[tauri::command]
 pub async fn cancel_local_model_preparation() -> Result<Value, String> { request(reqwest::Method::POST, "/cancel-prepare", Some(json!({}))).await }
-#[tauri::command]
-pub async fn import_local_polish_model(path: String) -> Result<Value, String> { request(reqwest::Method::POST, "/import-model", Some(json!({ "path": path }))).await }
 #[tauri::command]
 pub async fn import_local_speech_models(path: String) -> Result<Value, String> { request(reqwest::Method::POST, "/import-speech", Some(json!({ "path": path }))).await }
 

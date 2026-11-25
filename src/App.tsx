@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import i18n from './i18n'
 import { useTauriEvents } from './hooks/useTauriEvents'
 import { useTheme } from './hooks/useTheme'
-import { useDshCapture } from './hooks/useDshCapture'
+import { useSpeechCapture } from './hooks/useSpeechCapture'
 import { useAppStore } from './stores/appStore'
 import { useRoute, type Route } from './lib/router'
 import { microphoneStorageKey, previouslySelectedMicrophone } from './lib/microphone'
@@ -21,16 +21,28 @@ import { MainLayout } from './components/MainLayout'
 import { HomePage } from './components/HomePage'
 import { ToastContainer } from './components/Toast'
 
-const AskPanel = lazy(() => import('./components/AskPanel').then(({ AskPanel }) => ({ default: AskPanel })))
+const AskPanel = lazy(() =>
+  import('./components/AskPanel').then(({ AskPanel }) => ({ default: AskPanel })),
+)
 const mainPages: Partial<Record<Route, React.ComponentType>> = {
-  settings: lazy(() => import('./components/Settings').then(({ Settings }) => ({ default: Settings }))),
+  settings: lazy(() =>
+    import('./components/Settings').then(({ Settings }) => ({ default: Settings })),
+  ),
   history: lazy(() => import('./components/History').then(({ History }) => ({ default: History }))),
-  dictionary: lazy(() => import('./components/DictionaryPage').then(({ DictionaryPage }) => ({ default: DictionaryPage }))),
+  dictionary: lazy(() =>
+    import('./components/DictionaryPage').then(({ DictionaryPage }) => ({
+      default: DictionaryPage,
+    })),
+  ),
 }
 
 function LoadingPage() {
   const { t } = useTranslation()
-  return <p role="status" className="p-6 text-[13px] text-text-secondary">{t('common.loading')}</p>
+  return (
+    <p role="status" className="p-6 text-[13px] text-text-secondary">
+      {t('common.loading')}
+    </p>
+  )
 }
 
 function CapsuleApp() {
@@ -66,7 +78,7 @@ function AskApp() {
   )
 }
 function MainApp() {
-  useDshCapture()
+  useSpeechCapture()
   useTauriEvents()
   useTheme()
   const { route } = useRoute()
@@ -76,7 +88,7 @@ function MainApp() {
     let active = true
     const ready = waitForDesktopReady()
     void ready
-      .then(() => active ? Promise.all([getConfig(), getPlatformCapabilities()]) : null)
+      .then(() => (active ? Promise.all([getConfig(), getPlatformCapabilities()]) : null))
       .then(async (initial) => {
         if (!active || !initial) return
         const [config, platform] = initial
@@ -98,33 +110,40 @@ function MainApp() {
         store.setOnboardingCompleted(true)
         await i18n.changeLanguage(config.ui_language)
         if (platform.os === 'macos')
-          void checkAccessibilityPermission().then(store.setAccessibilityTrusted).catch(console.error)
+          void checkAccessibilityPermission()
+            .then(store.setAccessibilityTrusted)
+            .catch(console.error)
         if (active) setStatus('ready')
       })
       .catch((error) => {
         console.error(error)
         if (active) setStatus('error')
       })
-    void ready.then(async () => {
-      if (!active) return
-      const before = useAppStore.getState().history
-      try {
-        const history = await getHistory(200, 0)
+    void ready
+      .then(async () => {
+        if (!active) return
+        const before = useAppStore.getState().history
+        try {
+          const history = await getHistory(200, 0)
+          const store = useAppStore.getState()
+          if (active && store.history === before) store.setHistory(history)
+        } catch (error) {
+          console.error(error)
+        } finally {
+          if (active) setHistoryLoading(false)
+        }
+      })
+      .catch(console.error)
+    void ready
+      .then(async () => {
+        if (!active) return
+        const before = useAppStore.getState().hotkeyRegistrationError
+        const error = await getHotkeyRegistrationError()
         const store = useAppStore.getState()
-        if (active && store.history === before) store.setHistory(history)
-      } catch (error) {
-        console.error(error)
-      } finally {
-        if (active) setHistoryLoading(false)
-      }
-    }).catch(console.error)
-    void ready.then(async () => {
-      if (!active) return
-      const before = useAppStore.getState().hotkeyRegistrationError
-      const error = await getHotkeyRegistrationError()
-      const store = useAppStore.getState()
-      if (active && store.hotkeyRegistrationError === before) store.setHotkeyRegistrationError(error)
-    }).catch(console.error)
+        if (active && store.hotkeyRegistrationError === before)
+          store.setHotkeyRegistrationError(error)
+      })
+      .catch(console.error)
     return () => {
       active = false
     }

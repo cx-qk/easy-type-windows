@@ -73,9 +73,7 @@ fn prepare_config_for_save(mut config: storage::AppConfig) -> Result<storage::Ap
     sync_hotkey_fields_before_save(&mut config);
     crate::hotkey::validate_hotkey_config(&config.hotkeys).map_err(|e| e.to_string())?;
     config.normalize_values();
-    if cfg!(windows) {
-        crate::local_runtime::dictation_api_connection(&config)?;
-    }
+    crate::local_runtime::dictation_api_connection(&config)?;
     config.clamp_recording_limit_intent_for_save();
     crate::hotkey::validate_hotkey_config(&config.hotkeys).map_err(|e| e.to_string())?;
     Ok(config)
@@ -611,15 +609,15 @@ mod tests {
     }
 
     #[test]
-    fn local_dsh_limit_preserves_the_original_four_megabyte_boundary() {
+    fn local_speech_limit_preserves_the_four_megabyte_boundary() {
         let prepared = prepare_config_for_save(storage::AppConfig {
             recording_limit_mode: crate::stt::capabilities::RecordingLimitMode::Custom,
             custom_recording_limit_seconds: 9_999,
             ..storage::AppConfig::default()
         }).unwrap();
         assert_eq!(prepared.max_recording_seconds, (4 * 1024 * 1024 - 44) / 32000);
-        assert_eq!(prepared.stt_provider, "dsh-local");
-        assert_eq!(prepared.llm_provider, "lfm-local");
+        assert_eq!(prepared.stt_provider, "sensevoice-local");
+        assert!(prepared.llm_provider.is_empty());
     }
 
     #[test]

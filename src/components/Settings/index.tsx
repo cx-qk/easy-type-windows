@@ -5,7 +5,7 @@ import { useAppStore } from '../../stores/appStore'
 import { SettingsSidebar, type PaneId } from './SettingsSidebar'
 import { GeneralPane } from './GeneralPane'
 import { LocalSpeechPane } from './LocalSpeechPane'
-import { LocalPolishPane } from './LocalPolishPane'
+import { DictationPolishPane } from './DictationPolishPane'
 import { ScenesPane } from './ScenesPane'
 import { AboutPane } from './AboutPane'
 import { DirtyBar } from './shared/DirtyBar'
@@ -29,10 +29,7 @@ function paneFromHash(): PaneId | null {
 export function Settings() {
   const [requestedPane, setActivePane] = useState<PaneId>(() => paneFromHash() ?? 'general')
   const dictationOnly = useAppStore((s) => s.platformCapabilities?.os === 'windows')
-  const activePane =
-    dictationOnly && (requestedPane === 'llm' || requestedPane === 'scenes')
-      ? 'general'
-      : requestedPane
+  const activePane = dictationOnly && requestedPane === 'scenes' ? 'general' : requestedPane
   const contentRef = useRef<HTMLDivElement | null>(null)
   const config = useAppStore((s) => s.config)
   const setSavedConfig = useAppStore((s) => s.setSavedConfig)
@@ -85,7 +82,7 @@ export function Settings() {
             >
               {activePane === 'general' && <GeneralPane />}
               {activePane === 'stt' && <LocalSpeechPane />}
-              {activePane === 'llm' && <LocalPolishPane />}
+              {activePane === 'llm' && <DictationPolishPane />}
               {activePane === 'scenes' && <ScenesPane />}
               {activePane === 'about' && <AboutPane />}
             </motion.div>

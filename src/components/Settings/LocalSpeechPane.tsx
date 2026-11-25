@@ -2,11 +2,11 @@ import { useAppStore } from '../../stores/appStore'
 import { LocalModelsPane } from '../LocalModelsPane'
 import { useEffect, useState } from 'react'
 import { previouslySelectedMicrophone } from '../../lib/microphone'
-import { DictationModelSettings } from './DictationModelSettings'
+
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { NativeSelect } from '@/components/ui/native-select'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
-import { Checkbox } from '@/components/ui/checkbox'
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
+
 export function LocalSpeechPane() {
   const config = useAppStore((s) => s.config),
     update = useAppStore((s) => s.updateConfig)
@@ -14,7 +14,6 @@ export function LocalSpeechPane() {
     previouslySelectedMicrophone() ?? { id: '', label: '' }
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
   const pipelineState = useAppStore((s) => s.pipelineState)
-  const dictationOnly = useAppStore((s) => s.platformCapabilities?.os === 'windows')
   useEffect(() => {
     let active = true
     const media = navigator.mediaDevices
@@ -99,47 +98,7 @@ export function LocalSpeechPane() {
           </FieldGroup>
         </CardContent>
       </Card>
-      <LocalModelsPane speechOnly={dictationOnly} showDetails />
-      {dictationOnly && (
-        <Card>
-          <CardHeader>
-            <CardTitle>转写后处理</CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <FieldGroup className="gap-4">
-              <Field orientation="horizontal">
-                <Checkbox
-                  id="dictation-cleanup"
-                  checked={config.dictation_cleanup_enabled}
-                  onCheckedChange={(checked) =>
-                    update({ dictation_cleanup_enabled: checked === true })
-                  }
-                />
-                <div>
-                  <FieldLabel htmlFor="dictation-cleanup">听写整理</FieldLabel>
-                  <FieldDescription>去口头词，处理自我修正。</FieldDescription>
-                </div>
-              </Field>
-              <Field orientation="horizontal">
-                <Checkbox
-                  id="dictation-dictionary"
-                  checked={config.dictation_conversion_enabled}
-                  onCheckedChange={(checked) =>
-                    update({ dictation_conversion_enabled: checked === true })
-                  }
-                />
-                <div>
-                  <FieldLabel htmlFor="dictation-dictionary">智能词典</FieldLabel>
-                  <FieldDescription>识别术语，从听写后的纠正中学词。</FieldDescription>
-                </div>
-              </Field>
-            </FieldGroup>
-            {(config.dictation_cleanup_enabled || config.dictation_conversion_enabled) && (
-              <DictationModelSettings />
-            )}
-          </CardContent>
-        </Card>
-      )}
+      <LocalModelsPane showDetails />
     </div>
   )
 }
