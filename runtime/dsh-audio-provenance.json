@@ -1,0 +1,8 @@
+{
+  "source": "runtime\\vendor\\dsh-experimental-client-ui-voice-input\\lib\\client.js",
+  "version": "0.2.2-rc.1",
+  "sourceSha256": "9bded950a75517924aca8daa36097c859dcebcb2e16246f7f4d6e0dbf52c0f26",
+  "blockSha256": "6ff8fdb3310dfcdf63a5694776d62c3a540c1830613e2c52d8f99cb4c178e42f",
+  "output": "src\\vendor\\dsh-audio.js",
+  "outputSha256": "e802a2273268f8491c2280202d3b09026e56b92778dc487879111828f34961af"
+}

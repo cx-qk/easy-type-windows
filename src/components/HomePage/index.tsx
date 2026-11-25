@@ -1,0 +1,182 @@
+import { BookOpen, Mic, Square, X, Copy } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { writeText } from '@tauri-apps/plugin-clipboard-manager'
+import { useAppStore } from '../../stores/appStore'
+import { startRecording, stopRecording, abortRecording } from '../../lib/tauri'
+import { LocalModelsPane } from '../LocalModelsPane'
+import { Button } from '@/components/ui/button'
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import { Field, FieldLabel } from '@/components/ui/field'
+import { Textarea } from '@/components/ui/textarea'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+export function HomePage() {
+  const config = useAppStore((s) => s.config),
+    state = useAppStore((s) => s.pipelineState)
+  const raw = useAppStore((s) => s.finalTranscript),
+    polished = useAppStore((s) => s.polishedText)
+  const insertResult = useAppStore((s) => s.lastInsertResult)
+  const latestHistory = useAppStore((s) => s.history[0])
+  const [error, setError] = useState('')
+  const practiceInput = useRef<HTMLTextAreaElement>(null)
+  const practicing = useRef(false)
+  const dictationOnly = useAppStore((s) => s.platformCapabilities?.os === 'windows')
+  const action = async (fn: () => Promise<void>) => {
+    try {
+      setError('')
+      await fn()
+    } catch (error) {
+      setError(String(error))
+    }
+  }
+  const recording = state === 'recording',
+    idle = state === 'idle'
+  useEffect(() => {
+    if (idle) practicing.current = false
+  }, [idle])
+  const failedHistory =
+    idle &&
+    !raw &&
+    !polished &&
+    (latestHistory?.output_status === 'failed' || latestHistory?.output_status === 'partial')
+      ? latestHistory
+      : undefined
+  const result = polished || raw || failedHistory?.polished_text || failedHistory?.raw_text
+  const incompleteOutput =
+    idle &&
+    (insertResult?.status === 'failed' ||
+      insertResult?.status === 'partiallyInserted' ||
+      !!failedHistory)
+  const states: Record<string, string> = {
+    idle: '随时开口',
+    preparing: '准备录音',
+    recording: '正在聆听',
+    transcribing: '正在识别',
+    polishing: '正在整理',
+    outputting: '正在输入',
+  }
+  return (
+    <div className="mx-auto flex max-w-[900px] flex-col gap-5 p-5 sm:p-6">
+      <Card>
+        <CardHeader>
+          <CardTitle>
+            <h2 className="text-xl font-semibold tracking-tight">{states[state] || '正在处理'}</h2>
+          </CardTitle>
+          <CardAction>
+            <Button asChild variant="outline" size="sm">
+              <a href="#/dictionary">
+                <BookOpen data-icon="inline-start" />
+                词典
+              </a>
+            </Button>
+          </CardAction>
+          <CardDescription className="col-span-full">
+            在输入框中按{' '}
+            <kbd className="px-2 py-1 rounded border border-border text-text-primary">
+              {config.hotkey === 'RightAlt' ? '右 Alt' : config.hotkey}
+            </kbd>{' '}
+            {config.hotkey_mode === 'toggle'
+              ? '开始说话，再按一下结束，文字会写回原输入框'
+              : dictationOnly
+                ? '说话时查看转写，松开后写回原输入框'
+                : '说话，松开后识别并整理，写回原输入框'}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          <Field>
+            <FieldLabel htmlFor="dictation-practice">试说</FieldLabel>
+            <Textarea
+              id="dictation-practice"
+              ref={practiceInput}
+              rows={2}
+              placeholder="在这里试用听写…"
+              className="min-h-24 resize-y"
+            />
+          </Field>
+          {error && (
+            <Alert variant="destructive">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+        </CardContent>
+        <CardFooter className="gap-2">
+          <Button
+            type="button"
+            size="lg"
+            variant={recording ? 'destructive' : 'default'}
+            disabled={!idle && !recording}
+            onMouseDown={(event) => {
+              if (recording && practicing.current) event.preventDefault()
+            }}
+            onClick={() =>
+              action(async () => {
+                if (recording) {
+                  if (practicing.current) practiceInput.current?.focus()
+                  practicing.current = false
+                  await stopRecording()
+                } else {
+                  practiceInput.current?.focus()
+                  practicing.current = true
+                  await startRecording()
+                }
+              })
+            }
+          >
+            {recording ? <Square data-icon="inline-start" /> : <Mic data-icon="inline-start" />}
+            {recording ? '结束录音' : '开始录音'}
+          </Button>
+          {!idle && (
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                practicing.current = false
+                void action(abortRecording)
+              }}
+            >
+              <X data-icon="inline-start" />
+              取消
+            </Button>
+          )}
+        </CardFooter>
+      </Card>
+      {result && (
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              <h3>最近结果</h3>
+            </CardTitle>
+            <CardAction>
+              <Button variant="ghost" size="sm" onClick={() => action(() => writeText(result))}>
+                <Copy data-icon="inline-start" />
+                复制
+              </Button>
+            </CardAction>
+          </CardHeader>
+          <CardContent>
+            {incompleteOutput && (
+              <p className="text-[12px] text-text-secondary mt-2">
+                未能完整写入原输入框，可复制下方文字。
+              </p>
+            )}
+            <p className="whitespace-pre-wrap text-[13px] mt-3 leading-6">{result}</p>
+            {raw && polished && raw !== polished && (
+              <details className="mt-3 text-[12px] text-text-secondary">
+                <summary>识别原文</summary>
+                <p className="whitespace-pre-wrap mt-2">{raw}</p>
+              </details>
+            )}
+          </CardContent>
+        </Card>
+      )}
+      <LocalModelsPane speechOnly={dictationOnly} />
+    </div>
+  )
+}

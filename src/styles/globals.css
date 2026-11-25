@@ -1,0 +1,313 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+
+@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant data-open (&[data-state='open']);
+@custom-variant data-closed (&[data-state='closed']);
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--card);
+  --color-popover-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--primary);
+  --color-sidebar: var(--sidebar);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-bg-primary: var(--background);
+  --color-bg-secondary: var(--muted);
+  --color-bg-tertiary: var(--secondary);
+  --color-bg-elevated: var(--card);
+  --color-text-primary: var(--foreground);
+  --color-text-secondary: var(--muted-foreground);
+  --color-text-tertiary: var(--muted-foreground);
+  --color-accent-hover: color-mix(in srgb, var(--primary), var(--foreground) 15%);
+  --color-accent-light: var(--accent);
+  --color-border-focus: var(--primary);
+  --color-jelly-primary: var(--accent);
+  --color-jelly-glow: var(--border);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-error: var(--destructive);
+}
+
+:root {
+  --radius: 0.625rem;
+  --background: #f8faf9;
+  --foreground: #1b2624;
+  --card: #ffffff;
+  --primary: #146b5f;
+  --primary-foreground: #ffffff;
+  --secondary: #e5eeeb;
+  --muted: #eff3f1;
+  --muted-foreground: #586663;
+  --accent: #e2f0eb;
+  --destructive: #af3538;
+  --success: #1a7457;
+  --warning: #845414;
+  --border: #dce4e0;
+  --input: #ccd7d2;
+  --sidebar: #f1f5f3;
+  --capsule-background: #23332f;
+  --capsule-error: #562f32;
+}
+
+.dark {
+  --background: #161e1c;
+  --foreground: #eef4f1;
+  --card: #1d2724;
+  --primary: #78d2b9;
+  --primary-foreground: #12332b;
+  --secondary: #2a3b35;
+  --muted: #24312d;
+  --muted-foreground: #acbbb5;
+  --accent: #2a423a;
+  --destructive: #ff9294;
+  --success: #8edaba;
+  --warning: #ecc185;
+  --border: #35443f;
+  --input: #465851;
+  --sidebar: #1b2522;
+  --capsule-background: #243a33;
+  --capsule-error: #5a3237;
+}
+
+@theme {
+  /* Font */
+  --font-sans:
+    system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell,
+    'Open Sans', 'Helvetica Neue', sans-serif;
+  --font-mono: 'SF Mono', 'Fira Code', 'JetBrains Mono', monospace;
+
+  /* Font sizes */
+  --text-caption: 11px;
+  --text-footnote: 13px;
+  --text-body: 15px;
+  --text-headline: 17px;
+  --text-title: 22px;
+
+  /* Shadows - neutral */
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.08), 0 2px 4px rgba(0, 0, 0, 0.04);
+  --shadow-lg: 0 8px 28px rgba(0, 0, 0, 0.1), 0 4px 8px rgba(0, 0, 0, 0.06);
+  --shadow-float: 0 16px 48px rgba(0, 0, 0, 0.12), 0 8px 16px rgba(0, 0, 0, 0.08);
+
+  /* Easing */
+  --ease-out: cubic-bezier(0.33, 1, 0.68, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+}
+
+/* Base styles */
+html {
+  color-scheme: light;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  font-family: var(--font-sans);
+  font-weight: 450;
+  letter-spacing: -0.01em;
+  background: transparent;
+  color: var(--color-text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow: hidden;
+  user-select: none;
+}
+
+/* Drag region */
+[data-tauri-drag-region] {
+  cursor: move;
+}
+
+.jelly-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.jelly-capsule {
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--input);
+}
+
+.jelly-capsule-active,
+.jelly-capsule-error {
+  --foreground: #f5faf8;
+  --muted: rgb(255 255 255 / 14%);
+  background: var(--capsule-background);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 16%);
+}
+
+.jelly-capsule-error {
+  background: var(--capsule-error);
+}
+
+/* ─── Shimmer sweep — left-to-right loading bar ─── */
+@keyframes shimmer-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+.capsule-shimmer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+}
+.capsule-shimmer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.12) 40%,
+    rgba(255, 255, 255, 0.2) 50%,
+    rgba(255, 255, 255, 0.12) 60%,
+    transparent 100%
+  );
+  animation: shimmer-sweep 1.5s ease-in-out infinite;
+}
+
+/* ─── Polishing progress bar — bottom sweep ─── */
+@keyframes progress-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+.capsule-progress-bar {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 0 0 9999px 9999px;
+  pointer-events: none;
+  z-index: 3;
+  background: rgba(255, 255, 255, 0.08);
+}
+.capsule-progress-bar::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 50%;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.7) 50%,
+    transparent 100%
+  );
+  animation: progress-sweep 1.2s ease-in-out infinite;
+}
+
+/* ─── Jelly Keyframes ─── */
+@keyframes jelly-wobble {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  25% {
+    transform: scaleX(1.05) scaleY(0.95);
+  }
+  50% {
+    transform: scaleX(0.97) scaleY(1.03);
+  }
+  75% {
+    transform: scaleX(1.02) scaleY(0.98);
+  }
+}
+
+@keyframes jelly-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.04) scaleX(1.02);
+  }
+}
+
+.context-app-count--compact {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .context-app--compact-duplicate,
+  .context-app-count--full {
+    display: none;
+  }
+
+  .context-app-count--compact {
+    display: inline;
+  }
+}
+
+/* ─── Reduced Motion ─── */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* macOS-style scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-text-tertiary);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-text-secondary);
+}

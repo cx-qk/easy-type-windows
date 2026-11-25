@@ -1,0 +1,12 @@
+{
+  "source": "https://github.com/joeyzenghuan/OpenTypeless",
+  "commit": "49a82712bda2a772bbf752ea717df90755447334",
+  "sourcePath": "OpenTypeless/App/OpenTypelessApp.swift",
+  "sourceSymbol": "stopVoiceInput: default systemPrompt",
+  "license": "MIT (declared in upstream README)",
+  "localPath": "src-tauri/src/llm/prompts/opentypeless.zh.txt",
+  "extraction": "Swift multiline string, trimmed; local file ends with one newline",
+  "scope": "Default local ordinary dictation; explicit user terms and style preferences can append Chinese instructions",
+  "messages": "system prompt followed by plain user transcription, matching upstream Chat Completions",
+  "sha256": "bf73ed38aa0691e414986f4b914c93e956087c27dc5aa551494d30710ec90d1b"
+}

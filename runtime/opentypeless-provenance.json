@@ -1,0 +1,18 @@
+{
+  "source": "https://github.com/tover0314-w/opentypeless",
+  "commit": "f5ad60298f535e0fff716a749802138ee409dea7",
+  "files": [
+    {
+      "path": "src-tauri/src/llm/prompt.rs",
+      "sha256": "aaea72abe21480b00be121003504da930ca225c93098719e94e8c3dc8d617db1"
+    },
+    {
+      "path": "src-tauri/src/llm/context_policy.rs",
+      "sha256": "9f98f0ed20586b44ee25a14ea80b64856d84448200d815be20d05ed44bf3f220"
+    },
+    {
+      "path": "src-tauri/src/llm/protocol.rs",
+      "sha256": "27220fe1f41350610b11a39d8dd96d0582532240284c7098e794954a383afc2f"
+    }
+  ]
+}
