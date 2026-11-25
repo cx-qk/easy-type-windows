@@ -16,12 +16,11 @@ describe('local desktop navigation', () => {
     )
     expect(screen.getByText('Easy Type')).toBeInTheDocument()
     const sidebar = screen.getByRole('navigation', { name: 'nav.mainNavigation' })
-    expect(within(sidebar).getAllByRole('button').map((button) => button.textContent)).toEqual([
-      'nav.home',
-      'nav.history',
-      'settings.dictionary',
-      'nav.settings',
-    ])
+    expect(
+      within(sidebar)
+        .getAllByRole('button')
+        .map((button) => button.textContent),
+    ).toEqual(['nav.home', 'settings.dictionary', 'nav.history', 'nav.settings'])
     expect(screen.getByText('local input')).toBeInTheDocument()
     const dictionary = within(sidebar).getByRole('button', { name: 'settings.dictionary' })
     fireEvent.click(dictionary)

@@ -46,6 +46,19 @@ describe('local model preparation and recovery', () => {
       expect(invoke).toHaveBeenCalledWith('prepare_local_models', { component: 'speech' }),
     )
   })
+  it('hides the homepage setup prompt when speech becomes ready', async () => {
+    let status = unprepared
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'prepare_local_models') {
+        status = { ...unprepared, speech: { phase: 'ready' } }
+      }
+      return command === 'local_model_status' ? status : undefined
+    })
+    render(<LocalModelsPane hideWhenReady />)
+    const prepare = await screen.findByRole('button', { name: '下载并准备' })
+    fireEvent.click(prepare)
+    await waitFor(() => expect(screen.queryByRole('region', { name: '语音识别' })).toBeNull())
+  })
   it('keeps speech readiness, installed components, and the data directory in one card', async () => {
     vi.mocked(invoke).mockResolvedValue({
       ...unprepared,

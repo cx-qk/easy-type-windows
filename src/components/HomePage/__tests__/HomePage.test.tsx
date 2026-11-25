@@ -38,6 +38,14 @@ describe('HomePage dictation result recovery', () => {
     vi.mocked(writeText).mockReset().mockResolvedValue(undefined)
   })
 
+  it('introduces voice input before the practice controls', () => {
+    render(<HomePage />)
+    const headings = screen.getAllByRole('heading')
+    expect(headings[0]).toHaveTextContent('开口说话，直接输入')
+    expect(headings[1]).toHaveTextContent('试用听写')
+    expect(screen.getByRole('textbox', { name: '试用听写输入框' })).toBeInTheDocument()
+  })
+
   it('keeps the latest incomplete result available to copy after restarting', async () => {
     useAppStore.setState({ history: [historyEntry] })
     render(<HomePage />)

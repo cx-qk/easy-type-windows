@@ -32,13 +32,16 @@ export function DictionaryPage() {
   }, [request])
 
   return (
-    <section aria-labelledby="dictionary-title" className="mx-auto max-w-[900px]">
-      <header className="border-b border-border bg-card px-5 py-4">
-        <h2 id="dictionary-title" className="text-lg font-semibold tracking-tight">
+    <section
+      aria-labelledby="dictionary-title"
+      className="mx-auto flex max-w-[900px] flex-col gap-5 p-5 sm:p-6 lg:px-8"
+    >
+      <header className="border-b border-border pb-4">
+        <h2 id="dictionary-title" className="text-2xl font-semibold tracking-tight">
           {t('settings.dictionary')}
         </h2>
       </header>
-      <div className="px-5 py-4">
+      <div>
         {status === 'ready' && <DictionaryPane />}
         {status === 'loading' && (
           <p role="status" className="text-[13px] text-text-secondary">

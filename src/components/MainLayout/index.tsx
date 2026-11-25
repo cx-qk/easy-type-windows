@@ -7,8 +7,8 @@ import { Separator } from '@/components/ui/separator'
 
 const items: { id: Route; labelKey: string; icon: typeof Home }[] = [
   { id: 'home', labelKey: 'nav.home', icon: Home },
-  { id: 'history', labelKey: 'nav.history', icon: History },
   { id: 'dictionary', labelKey: 'settings.dictionary', icon: BookOpen },
+  { id: 'history', labelKey: 'nav.history', icon: History },
 ]
 export function MainLayout({ children }: { children: React.ReactNode }) {
   const { route, navigate } = useRoute(),

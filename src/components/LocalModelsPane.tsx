@@ -37,7 +37,13 @@ const sourceLabels: Record<string, string> = {
 }
 const mb = (bytes = 0) => (bytes / 1_000_000).toFixed(1)
 
-export function LocalModelsPane({ showDetails = false }: { showDetails?: boolean }) {
+export function LocalModelsPane({
+  showDetails = false,
+  hideWhenReady = false,
+}: {
+  showDetails?: boolean
+  hideWhenReady?: boolean
+}) {
   const [status, setStatus] = useState<Status>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -84,6 +90,14 @@ export function LocalModelsPane({ showDetails = false }: { showDetails?: boolean
   const canPrepare = ['unprepared', 'failed', 'cancelled'].includes(state?.phase ?? '')
   const sources = status?.speechProvider?.downloadSources ?? []
   const title = showDetails ? '本地语音组件' : '语音识别'
+
+  if (
+    hideWhenReady &&
+    !error &&
+    (!state || ready || state.phase === 'checking' || state.phase === 'waking')
+  ) {
+    return null
+  }
 
   return (
     <Card role="region" aria-label={title}>

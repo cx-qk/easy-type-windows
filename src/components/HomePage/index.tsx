@@ -1,4 +1,4 @@
-import { BookOpen, Mic, Square, X, Copy } from 'lucide-react'
+import { Mic, Square, X, Copy } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { useAppStore } from '../../stores/appStore'
@@ -9,7 +9,6 @@ import {
   Card,
   CardAction,
   CardContent,
-  CardDescription,
   CardFooter,
   CardHeader,
   CardTitle,
@@ -27,7 +26,6 @@ export function HomePage() {
   const [error, setError] = useState('')
   const practiceInput = useRef<HTMLTextAreaElement>(null)
   const practicing = useRef(false)
-  const dictationOnly = useAppStore((s) => s.platformCapabilities?.os === 'windows')
   const action = async (fn: () => Promise<void>) => {
     try {
       setError('')
@@ -55,7 +53,6 @@ export function HomePage() {
       insertResult?.status === 'partiallyInserted' ||
       !!failedHistory)
   const states: Record<string, string> = {
-    idle: '随时开口',
     preparing: '准备录音',
     recording: '正在聆听',
     transcribing: '正在识别',
@@ -63,41 +60,47 @@ export function HomePage() {
     outputting: '正在输入',
   }
   return (
-    <div className="mx-auto flex max-w-[900px] flex-col gap-5 p-5 sm:p-6">
+    <div className="mx-auto flex max-w-[900px] flex-col gap-5 p-5 sm:p-6 lg:px-8">
+      <header className="rounded-2xl border border-border bg-sidebar px-6 py-7 sm:px-8">
+        <h2 className="text-[clamp(1.6rem,4vw,2.3rem)] leading-tight font-semibold tracking-tight">
+          开口说话，直接输入
+        </h2>
+        <p className="mt-2.5 max-w-[44ch] text-sm leading-6 text-muted-foreground">
+          Easy Type 在本机识别语音，把文字填进你正在使用的应用。
+        </p>
+        <div className="mt-5 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-border pt-4 text-sm leading-6">
+          <span>点进任意输入框</span>
+          <kbd className="rounded-md border border-border bg-card px-2 py-0.5 text-xs font-semibold text-foreground">
+            {config.hotkey === 'RightAlt' ? '右 Alt' : config.hotkey}
+          </kbd>
+          <span className="text-muted-foreground">
+            {config.hotkey_mode === 'toggle'
+              ? '按一下开始说话，再按一下完成输入。'
+              : '按住说话，松开完成输入。'}
+          </span>
+        </div>
+      </header>
+      <LocalModelsPane hideWhenReady />
       <Card>
         <CardHeader>
           <CardTitle>
-            <h2 className="text-xl font-semibold tracking-tight">{states[state] || '正在处理'}</h2>
+            <h3 className="font-semibold">试用听写</h3>
           </CardTitle>
-          <CardAction>
-            <Button asChild variant="outline" size="sm">
-              <a href="#/dictionary">
-                <BookOpen data-icon="inline-start" />
-                词典
-              </a>
-            </Button>
+          <CardAction role="status" className="text-xs leading-6 text-muted-foreground">
+            {idle ? '' : states[state] || '正在处理'}
           </CardAction>
-          <CardDescription className="col-span-full">
-            在输入框中按{' '}
-            <kbd className="px-2 py-1 rounded border border-border text-text-primary">
-              {config.hotkey === 'RightAlt' ? '右 Alt' : config.hotkey}
-            </kbd>{' '}
-            {config.hotkey_mode === 'toggle'
-              ? '开始说话，再按一下结束，文字会写回原输入框'
-              : dictationOnly
-                ? '说话时查看转写，松开后写回原输入框'
-                : '说话，松开后识别并整理，写回原输入框'}
-          </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           <Field>
-            <FieldLabel htmlFor="dictation-practice">试说</FieldLabel>
+            <FieldLabel htmlFor="dictation-practice" className="sr-only">
+              试用听写输入框
+            </FieldLabel>
             <Textarea
               id="dictation-practice"
               ref={practiceInput}
               rows={2}
-              placeholder="在这里试用听写…"
-              className="min-h-24 resize-y"
+              placeholder="在这里试说一句…"
+              className="min-h-24 resize-y bg-background/60"
             />
           </Field>
           {error && (
@@ -176,7 +179,6 @@ export function HomePage() {
           </CardContent>
         </Card>
       )}
-      <LocalModelsPane />
     </div>
   )
 }
