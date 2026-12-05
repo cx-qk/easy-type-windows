@@ -6,7 +6,7 @@ Windows 语音输入桌面应用，应用名称为 **Easy Type**。使用 SenseV
 
 ## 安装和使用
 
-1. 从 [Releases](https://github.com/cx-qk/easy-type-windows/releases) 下载 Windows 安装包并安装。需要 Windows 10/11 x64 和 Microsoft Edge WebView2 Runtime；安装程序会检查 WebView2。
+1. 从 [Releases](https://github.com/cx-qk/easy-type-windows/releases) 下载 Windows 安装包并安装。需要 Windows 10/11 x64；安装包包含 Microsoft Edge WebView2 离线安装组件，会检查并修复缺失的运行时。
 2. 在「设置 → 语音识别」下载并准备本地语音组件。首次需要联网下载识别引擎、SenseVoiceSmall INT8 和 Silero VAD；模型会按固定 SHA-256 校验，也可以导入已有模型。
 3. 选择有声音输入的麦克风，将光标放进目标应用的编辑框。按右 Alt 开始听写，再按一次结束。按 Esc 取消。
 4. 如需听写整理，在「设置 → AI 润色」选择服务商或自定义模型 API，填写接口地址、API Key 和模型 ID，开启「听写整理」并保存。
@@ -24,10 +24,11 @@ git clone https://github.com/cx-qk/easy-type-windows.git
 cd easy-type-windows
 npm ci
 npm ci --prefix runtime --ignore-scripts
+npm run desktop:prepare
 npm run desktop:dev
 ```
 
-桌面开发和打包会自动准备独立 Node 运行时。生成 NSIS 安装包：
+`desktop:prepare` 准备开发所需的独立 Node 运行时；打包时会自动执行该步骤。生成 NSIS 安装包：
 
 ```powershell
 npm run desktop:build -- --bundles nsis

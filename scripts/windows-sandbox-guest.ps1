@@ -45,14 +45,21 @@ function Run-Node([string[]]$Arguments, [string]$Log) {
     Check $Log ($child.ExitCode -eq 0) ((Get-Content "$OutputDirectory\$Log.log" -Raw) + (Get-Content "$OutputDirectory\$Log-stderr.log" -Raw))
 }
 try {
+    if ($env:USERNAME -ne 'WDAGUtilityAccount') { throw 'Run this script only inside Windows Sandbox.' }
     New-Item -ItemType Directory -Force $OutputDirectory | Out-Null
     Save-Report
     Check 'clean guest without system Node.js' (!(Get-Command node -ErrorAction SilentlyContinue)) $env:USERNAME
+    Check 'clean guest without a previous Easy Type install' (!(Test-Path 'C:\EasyTypeTest\easy-type.exe')) 'C:\EasyTypeTest'
+    $webviewKey = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    $report.webviewRegistrationBefore = (Get-ItemProperty $webviewKey -ErrorAction SilentlyContinue).pv
+    $report.webviewFilesBefore = @(Get-ChildItem 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe', "$env:LOCALAPPDATA\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
     $installer = Join-Path $InputDirectory 'setup.exe'
     $report.installerSha256 = (Get-FileHash $installer -Algorithm SHA256).Hash
     $setup = Start-Process $installer -ArgumentList '/S', '/D=C:\EasyTypeTest' -WindowStyle Hidden -PassThru
     if (!$setup.WaitForExit(240000)) { throw 'Installer did not finish within 240 seconds' }
     Check 'silent installation' ($setup.ExitCode -eq 0) $setup.ExitCode
+    $webviewFiles = @(Get-ChildItem 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe', "$env:LOCALAPPDATA\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+    Check 'WebView2 runtime files exist after installation' ($webviewFiles.Count -gt 0) $webviewFiles
     $app = 'C:\EasyTypeTest\easy-type.exe'
     $node = 'C:\EasyTypeTest\runtime\bin\node.exe'
     Check 'application and bundled Node installed' ((Test-Path $app) -and (Test-Path $node)) $app
@@ -60,7 +67,7 @@ try {
     Run-Node @('--version') 'bundled-node'
     $env:OPENTYPELESS_ACCEPT_SYNTHETIC_HOTKEY_EVENTS = '1'
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--use-fake-device-for-media-stream --use-fake-ui-for-media-stream --use-file-for-fake-audio-capture=$InputDirectory\microphone.wav%noloop"
-    $appProcess = Start-Process $app -PassThru -WindowStyle Hidden -RedirectStandardOutput "$OutputDirectory\app-stdout.log" -RedirectStandardError "$OutputDirectory\app-stderr.log"
+    $appProcess = Start-Process $app -PassThru -RedirectStandardOutput "$OutputDirectory\app-stdout.log" -RedirectStandardError "$OutputDirectory\app-stderr.log"
     Add-Type -AssemblyName UIAutomationClient
     Add-Type -AssemblyName UIAutomationTypes
     $main = Wait-Until {
@@ -79,13 +86,15 @@ try {
     Start-Sleep -Seconds 1
     $appProcess.Refresh()
     Check 'closing the main window preserves the tray process' (!$appProcess.HasExited) $appProcess.Id
-    Start-Process $app -WindowStyle Hidden
+    Start-Process $app
     [void](Wait-Until { $appProcess.Refresh(); $appProcess.MainWindowHandle } { param($v) $v -ne 0 } 20)
     Check 'second launch restores the existing instance' (@(Get-Process easy-type).Count -eq 1) $appProcess.Id
     Stop-Process -Id $appProcess.Id -Force
     Start-Sleep -Seconds 2
     Copy-Item "$InputDirectory\prepare.mjs" 'C:\EasyTypeTest\runtime\sandbox-prepare.mjs'
     Run-Node @('C:\EasyTypeTest\runtime\sandbox-prepare.mjs', "$InputDirectory\models") 'engine-download-and-model-import'
+    Get-NetAdapter | Where-Object Status -eq 'Up' | Disable-NetAdapter -Confirm:$false
+    Check 'guest network disabled for offline recognition' (@(Get-NetAdapter | Where-Object Status -eq 'Up').Count -eq 0) 'Windows Sandbox network adapters disabled'
     Copy-Item "$InputDirectory\acceptance.mjs" 'C:\EasyTypeTest\runtime\sandbox-acceptance.mjs'
     $env:EASY_TYPE_OFFLINE = '1'
     Run-Node @('C:\EasyTypeTest\runtime\sandbox-acceptance.mjs', "$InputDirectory\recognition.wav") 'offline-streaming-cancel-retry'
@@ -111,7 +120,7 @@ public static class NativeTest {
     public static string Text(IntPtr h) { var text=new StringBuilder(8192); GetWindowText(h,text,text.Capacity); return text.ToString(); }
 }
 "@
-    $appProcess = Start-Process $app -PassThru -WindowStyle Hidden -RedirectStandardOutput "$OutputDirectory\dictation-stdout.log" -RedirectStandardError "$OutputDirectory\dictation-stderr.log"
+    $appProcess = Start-Process $app -PassThru -RedirectStandardOutput "$OutputDirectory\dictation-stdout.log" -RedirectStandardError "$OutputDirectory\dictation-stderr.log"
     [void](Wait-Until { $appProcess.Refresh(); $appProcess.MainWindowHandle } { param($v) $v -ne 0 } 30)
     Start-Sleep -Seconds 6
     $editor = Start-Process notepad.exe -PassThru
