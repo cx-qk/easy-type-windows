@@ -1,4 +1,4 @@
-name: Build Easy Type desktop
+name: Test and build Windows
 on:
   workflow_dispatch:
   push:
@@ -15,12 +15,6 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             node: x64
-          - os: macos-15
-            target: aarch64-apple-darwin
-            node: arm64
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            node: x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -35,14 +29,16 @@ jobs:
       - run: npm ci
       - run: npm ci --prefix runtime --ignore-scripts
       - run: npm run build
+      - run: npm run lint
       - run: npm test
       - run: npm run runtime:test
-      - run: npm run desktop:build -- --target ${{ matrix.target }}
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --all-targets --locked
+      - run: npm run desktop:build -- --target ${{ matrix.target }} --bundles nsis
         env:
           CI: true
       - uses: actions/upload-artifact@v4
         with:
-          name: easy-type-${{ matrix.target }}
+          name: easy-type-windows-${{ matrix.target }}
           path: |
             src-tauri/target/${{ matrix.target }}/release/bundle/**/*.exe
             src-tauri/target/${{ matrix.target }}/release/bundle/**/*.msi

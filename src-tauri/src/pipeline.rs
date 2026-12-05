@@ -1015,22 +1015,6 @@ impl PipelineHandle {
         }
         let _ = self.app_handle.emit("pipeline:state", new_state);
 
-        // Update tray tooltip + menu to reflect pipeline state
-        if let Some(tray_handle) = self.app_handle.try_state::<crate::TrayHandle>() {
-            let tooltip = match new_state {
-                PipelineState::Preparing => "OpenTypeless - Preparing...",
-                PipelineState::Recording => "OpenTypeless - Recording...",
-                PipelineState::Transcribing => "OpenTypeless - Transcribing...",
-                PipelineState::Polishing => "OpenTypeless - Polishing...",
-                PipelineState::Outputting => "OpenTypeless - Outputting...",
-                PipelineState::AskRecording => "OpenTypeless - Ask...",
-                PipelineState::AskThinking => "OpenTypeless - Answering...",
-                PipelineState::Idle => "OpenTypeless",
-            };
-            if let Ok(t) = tray_handle.tray.lock() {
-                let _ = t.set_tooltip(Some(tooltip));
-            }
-        }
         crate::refresh_tray(&self.app_handle);
     }
 
@@ -1192,14 +1176,6 @@ impl PipelineHandle {
             return Ok(());
         }
         self.set_state(PipelineState::Preparing);
-        #[cfg(windows)]
-        {
-            let target = output::windows_dictation_output::NativeFocus::capture().map(|native| {
-                // The focused element is only needed when writing, never to open the microphone.
-                tokio::task::spawn_blocking(move || output::windows_dictation_output::DictationTarget::resolve(native))
-            });
-            *self.dictation_target.lock().unwrap_or_else(|error| error.into_inner()) = target;
-        }
         // The hook can cancel while this task is waiting to be scheduled. Check
         // again after reserving Preparing so a fast ordinary chord cannot leave
         // a late recording behind, even if cancellation raced the first check.
@@ -1208,8 +1184,8 @@ impl PipelineHandle {
             return Ok(());
         }
 
-        // Windows dictation always uses the built-in microphone recorder. Start capturing
-        // while settings and dictionary data are being read so early speech is queued.
+        // Request microphone access before resolving the insertion target,
+        // reading settings or connecting STT. Early speech stays in the PCM queue.
         let early_capture = if cfg!(windows) {
             let mut capture_id = self.active_capture_id.lock().unwrap_or_else(|e| e.into_inner());
             if self.abort_flag.load(Ordering::SeqCst) {
@@ -1229,6 +1205,15 @@ impl PipelineHandle {
         } else {
             None
         };
+
+        #[cfg(windows)]
+        {
+            let target = output::windows_dictation_output::NativeFocus::capture().map(|native| {
+                // Resolve the insertion target after requesting microphone access.
+                tokio::task::spawn_blocking(move || output::windows_dictation_output::DictationTarget::resolve(native))
+            });
+            *self.dictation_target.lock().unwrap_or_else(|error| error.into_inner()) = target;
+        }
 
         // Clear accumulated text
         self.accumulated_text
@@ -1980,12 +1965,6 @@ impl PipelineHandle {
             .unwrap_or_else(|error| error.into_inner())
             .as_mut()
             .map(TranslationOperationState::finalize);
-        // Update tray for transcribing state
-        if let Some(tray_handle) = self.app_handle.try_state::<crate::TrayHandle>() {
-            if let Ok(t) = tray_handle.tray.lock() {
-                let _ = t.set_tooltip(Some("OpenTypeless - Transcribing..."));
-            }
-        }
         crate::refresh_tray(&self.app_handle);
 
         let stop_start = std::time::Instant::now();

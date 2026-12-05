@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import { invoke } from '@tauri-apps/api/core'
 import { Recording, audioBase64 } from '../lib/speechAudio'
-import { previouslySelectedMicrophone } from '../lib/microphone'
+import { listMicrophones, previouslySelectedMicrophone } from '../lib/microphone'
 import { PcmRecording, preparePcmContext } from '../lib/pcmRecording'
 import { isWindowsPlatform, useAppStore } from '../stores/appStore'
 
@@ -94,6 +94,7 @@ export function useSpeechCapture() {
           return
         }
         if (session.ending) return
+        void listMicrophones().catch(() => {})
         await invoke('speech_capture_ready', { id })
         // IPC acknowledgement can settle after a stop/cancel event or unmount.
         if (disposed || session.ending || sessions.get(id) !== session) return

@@ -115,6 +115,7 @@ struct AutoStartSyncOutcome {
 fn reconcile_auto_start_preference(
     desired_enabled: bool,
     current_enabled: Result<bool, String>,
+    refresh_enabled: bool,
     apply: impl FnOnce(bool) -> Result<(), String>,
 ) -> AutoStartSyncOutcome {
     let current_enabled = match current_enabled {
@@ -127,7 +128,7 @@ fn reconcile_auto_start_preference(
         }
     };
 
-    if current_enabled == desired_enabled {
+    if current_enabled == desired_enabled && !(desired_enabled && refresh_enabled) {
         return AutoStartSyncOutcome {
             config_auto_start: desired_enabled,
             error: None,
@@ -160,6 +161,9 @@ fn sync_auto_start_preference(
     let outcome = reconcile_auto_start_preference(
         config.auto_start,
         autolaunch.is_enabled().map_err(|e| e.to_string()),
+        // Windows checks whether the entry exists without comparing its executable path.
+        // Refresh it for packaged apps so an older copy cannot claim the next login.
+        cfg!(all(target_os = "windows", not(debug_assertions))),
         |enabled| {
             if enabled {
                 autolaunch.enable()
@@ -192,6 +196,7 @@ fn restore_main_window(app: &tauri::AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        refresh_tray(app);
     }
 }
 
@@ -475,7 +480,7 @@ mod tests {
 
     #[test]
     fn auto_start_sync_uses_actual_state_when_enable_fails() {
-        let outcome = reconcile_auto_start_preference(true, Ok(false), |_| {
+        let outcome = reconcile_auto_start_preference(true, Ok(false), false, |_| {
             Err("Login item failed".to_string())
         });
 
@@ -488,10 +493,25 @@ mod tests {
 
     #[test]
     fn auto_start_sync_keeps_preference_when_apply_succeeds() {
-        let outcome = reconcile_auto_start_preference(true, Ok(false), |_| Ok(()));
+        let outcome = reconcile_auto_start_preference(true, Ok(false), false, |_| Ok(()));
 
         assert!(outcome.config_auto_start);
         assert_eq!(outcome.error, None);
+    }
+
+    #[test]
+    fn auto_start_sync_can_refresh_an_enabled_entry_after_the_app_moves() {
+        let outcome = reconcile_auto_start_preference(true, Ok(true), true, |enabled| {
+            assert!(enabled);
+            Ok(())
+        });
+        assert!(outcome.config_auto_start);
+        assert_eq!(outcome.error, None);
+
+        let outcome = reconcile_auto_start_preference(false, Ok(false), true, |_| {
+            panic!("An already disabled entry should stay disabled")
+        });
+        assert!(!outcome.config_auto_start);
     }
 
     #[test]
@@ -1002,9 +1022,13 @@ pub fn run() {
             spawn_hotkey_supervisor(app_handle.clone());
 
             // System tray
-            let tray_menu =
-                tray::build_tray_menu(&app_handle, false, true, initial_config.capsule_auto_hide)
-                    .map_err(|e| anyhow::anyhow!("Failed to build tray menu: {}", e))?;
+            let tray_menu = tray::build_tray_menu(
+                &app_handle,
+                false,
+                !initial_config.start_minimized,
+                initial_config.capsule_auto_hide,
+            )
+            .map_err(|e| anyhow::anyhow!("Failed to build tray menu: {}", e))?;
 
             let tray = TrayIconBuilder::new()
                 .icon(
@@ -1013,6 +1037,7 @@ pub fn run() {
                         .clone(),
                 )
                 .menu(&tray_menu)
+                .show_menu_on_left_click(!cfg!(target_os = "windows"))
                 .tooltip("OpenTypeless")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "quit" => {
@@ -1020,14 +1045,12 @@ pub fn run() {
                     }
                     "show_hide" => {
                         if let Some(window) = app.get_webview_window("main") {
-                            let visible = window.is_visible().unwrap_or(false);
-                            if visible {
+                            if tray::main_window_is_open(&window) {
                                 let _ = window.hide();
+                                refresh_tray(app);
                             } else {
-                                let _ = window.show();
-                                let _ = window.set_focus();
+                                restore_main_window(app);
                             }
-                            refresh_tray(app);
                         }
                     }
                     "record" => {
@@ -1069,33 +1092,25 @@ pub fn run() {
                     "settings" => {
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.emit("tray:settings", ());
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                            refresh_tray(app);
+                            restore_main_window(app);
                         }
                     }
                     "history" => {
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.emit("tray:history", ());
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                            refresh_tray(app);
+                            restore_main_window(app);
                         }
                     }
                     "account" => {
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.emit("navigate", "#/account");
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                            refresh_tray(app);
+                            restore_main_window(app);
                         }
                     }
                     "about" => {
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.emit("tray:about", ());
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                            refresh_tray(app);
+                            restore_main_window(app);
                         }
                     }
                     _ => {}
@@ -1113,25 +1128,28 @@ pub fn run() {
                         }
                     );
                     if should_show {
-                        let app = tray.app_handle();
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                            refresh_tray(app);
-                        }
+                        restore_main_window(tray.app_handle());
                     }
                 })
                 .build(app)?;
 
-            app.manage(TrayHandle {
-                tray: Mutex::new(tray),
-            });
+            app.manage(TrayHandle { tray });
 
             // Close-to-tray: intercept window close
             if let Some(main_window) = app.get_webview_window("main") {
                 window_state::restore_and_track(&main_window);
                 let handle = app.handle().clone();
+                let tracked_window = main_window.clone();
+                let was_minimized = std::sync::atomic::AtomicBool::new(false);
                 main_window.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Resized(_)) {
+                        let minimized = tracked_window.is_minimized().unwrap_or(false);
+                        if was_minimized.swap(minimized, std::sync::atomic::Ordering::Relaxed)
+                            != minimized
+                        {
+                            refresh_tray(&handle);
+                        }
+                    }
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                         window_state::save_main_window_state(&handle);
                         let close_to_tray = *handle
@@ -1279,7 +1297,6 @@ pub fn run() {
             {
                 if should_restore_main_window_on_reopen(has_visible_windows) {
                     restore_main_window(_app);
-                    refresh_tray(_app);
                 }
             }
         });

@@ -1,12 +1,11 @@
 use crate::{pipeline, storage};
-use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::Manager;
 use tauri_plugin_store::StoreExt;
 
 /// Managed tray icon handle for dynamic menu/tooltip updates.
 pub struct TrayHandle {
-    pub tray: Mutex<tauri::tray::TrayIcon>,
+    pub tray: tauri::tray::TrayIcon,
 }
 
 struct TrayLabels {
@@ -179,6 +178,10 @@ fn tray_capsule_auto_hide(app: &tauri::AppHandle) -> bool {
     capsule_auto_hide_from_app_config(config.as_ref())
 }
 
+pub(crate) fn main_window_is_open(window: &tauri::WebviewWindow) -> bool {
+    window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
+}
+
 /// Build (or rebuild) the system tray menu based on current state.
 pub fn build_tray_menu(
     app: &tauri::AppHandle,
@@ -250,23 +253,45 @@ pub fn build_tray_menu(
 
 /// Rebuild the tray menu and update tooltip based on pipeline state.
 pub fn refresh_tray(app: &tauri::AppHandle) {
-    let is_recording = app
+    let handle = app.clone();
+    // Tauri's tray and menu methods wait for work on the main thread.
+    // Keep this work there so cancellation can never wait on a tray lock.
+    let _ = app.run_on_main_thread(move || refresh_tray_on_main_thread(&handle));
+}
+
+fn refresh_tray_on_main_thread(app: &tauri::AppHandle) {
+    let Some(tray_handle) = app.try_state::<TrayHandle>() else {
+        return;
+    };
+    use pipeline::PipelineState;
+    let state = app
         .try_state::<pipeline::PipelineHandle>()
-        .map(|p| p.current_state() == pipeline::PipelineState::Recording)
-        .unwrap_or(false);
+        .map(|pipeline| pipeline.current_state())
+        .unwrap_or(PipelineState::Idle);
+    let tooltip = match state {
+        PipelineState::Preparing => "OpenTypeless - Preparing...",
+        PipelineState::Recording => "OpenTypeless - Recording...",
+        PipelineState::Transcribing => "OpenTypeless - Transcribing...",
+        PipelineState::Polishing => "OpenTypeless - Polishing...",
+        PipelineState::Outputting => "OpenTypeless - Outputting...",
+        PipelineState::AskRecording => "OpenTypeless - Ask...",
+        PipelineState::AskThinking => "OpenTypeless - Answering...",
+        PipelineState::Idle => "OpenTypeless",
+    };
     let window_visible = app
         .get_webview_window("main")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false);
+        .as_ref()
+        .is_some_and(main_window_is_open);
     let capsule_auto_hide = tray_capsule_auto_hide(app);
 
-    if let Some(tray_handle) = app.try_state::<TrayHandle>() {
-        if let Ok(tray) = tray_handle.tray.lock() {
-            if let Ok(menu) = build_tray_menu(app, is_recording, window_visible, capsule_auto_hide)
-            {
-                let _ = tray.set_menu(Some(menu));
-            }
-        }
+    let _ = tray_handle.tray.set_tooltip(Some(tooltip));
+    if let Ok(menu) = build_tray_menu(
+        app,
+        state == PipelineState::Recording,
+        window_visible,
+        capsule_auto_hide,
+    ) {
+        let _ = tray_handle.tray.set_menu(Some(menu));
     }
 }
 

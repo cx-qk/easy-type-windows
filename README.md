@@ -1,40 +1,71 @@
-# Easy Type
+# easy-type-windows
 
-面向 Windows 和 macOS 的语音输入桌面应用。录音和语音识别在本机完成。你可以直接输入转写，也可以连接模型接口来整理文字或识别词典术语。
+Windows 语音输入桌面应用，应用名称为 **Easy Type**。使用 SenseVoiceSmall 在本机识别语音，按右 Alt 开始听写，再按一次结束并将文字输入当前编辑框。可选连接自己的模型 API，整理听写文字或识别词典术语。
 
-## 使用
+基于 [OpenTypeless](https://github.com/tover0314-w/opentypeless) 修改，使用 MIT 许可证，保留上游版权和来源记录。当前发布和验收范围为 Windows x64。
 
-1. 在「设置 → 语音识别」下载并准备本地语音组件。
-2. Windows 默认按右 Alt 开始听写，再按一次结束并输入文字。macOS 默认使用 Fn。
-3. 如需听写整理，在「设置 → AI 润色」选择「第三方模型服务商」或「自定义模型 API」。填写或确认接口地址，输入 API Key，获取模型列表或手填模型 ID。开启「听写整理」并保存设置。
+## 安装和使用
 
-模型接口使用 OpenAI Chat Completions 协议，由 pi-ai 发起请求。API Key 按接口地址存入系统凭据库。准备好本地语音组件后，关闭听写整理和智能词典即可离线转写。
+1. 从 [Releases](https://github.com/cx-qk/easy-type-windows/releases) 下载 Windows 安装包并安装。需要 Windows 10/11 x64 和 Microsoft Edge WebView2 Runtime；安装程序会检查 WebView2。
+2. 在「设置 → 语音识别」下载并准备本地语音组件。首次需要联网下载识别引擎、SenseVoiceSmall INT8 和 Silero VAD；模型会按固定 SHA-256 校验，也可以导入已有模型。
+3. 选择有声音输入的麦克风，将光标放进目标应用的编辑框。按右 Alt 开始听写，再按一次结束。按 Esc 取消。
+4. 如需听写整理，在「设置 → AI 润色」选择服务商或自定义模型 API，填写接口地址、API Key 和模型 ID，开启「听写整理」并保存。
 
-## 项目目录
+录音和本地语音识别在电脑上完成。准备好语音组件后，关闭听写整理和智能词典即可离线转写。启用模型 API 功能时，相关文字会发送到你配置的服务；API Key 按接口地址存入系统凭据库。
 
-- src 和 src-tauri 分别存放 React 界面和 Tauri 桌面代码。
-- runtime 负责本地语音识别和 pi-ai 模型请求。语音组件为 SenseVoiceSmall、sherpa-onnx 和 Silero VAD。
-- scripts 用于准备构建、打包和验收。artifacts 保存本地验收输出和历史日志。
-- docs 保存产品和研究文档，openspec 保存提案和规格。组件来源见 [开源来源](THIRD_PARTY.md)。
+本地历史、设置、模型和识别组件保存在 `%APPDATA%\com.easytype.desktop`。卸载后若需清除这些数据，可退出应用后删除该目录。
 
 ## 开发和构建
 
-需要 Node.js 24、Rust stable 和对应平台的 Tauri 构建工具。Windows 需要 Visual Studio C++ Build Tools，macOS 需要 Xcode Command Line Tools。
+需要 Node.js 24、Rust stable、Visual Studio 2022 C++ Build Tools（含 Windows SDK）、CMake 3.16+ 和 WebView2。请在 Visual Studio 开发者 PowerShell 中运行原生构建命令。
 
-~~~sh
+```powershell
+git clone https://github.com/cx-qk/easy-type-windows.git
+cd easy-type-windows
 npm ci
 npm ci --prefix runtime --ignore-scripts
-npm run desktop:prepare
 npm run desktop:dev
-~~~
+```
 
-~~~sh
+桌面开发和打包会自动准备独立 Node 运行时。生成 NSIS 安装包：
+
+```powershell
+npm run desktop:build -- --bundles nsis
+```
+
+输出位于 `src-tauri/target/release/bundle/nsis/`。CI 会在干净的 Windows runner 上测试并构建安装包。
+
+## 验证
+
+```powershell
 npm run build
 npm run lint
 npm test
 npm run runtime:test
-cargo test --manifest-path src-tauri/Cargo.toml --lib
-npm run desktop:build
-~~~
+cargo test --manifest-path src-tauri/Cargo.toml --all-targets --locked
+```
 
-Windows 可使用 npm run desktop:build -- --bundles nsis，在 macOS 上可生成 DMG。模型缓存位于独立应用数据目录。Windows 打包后可执行 node scripts/verify-desktop-package.mjs --staged 核对暂存内容。使用已准备好的语音模型，可运行 node runtime/acceptance.mjs path/to/16k-mono.wav 验证真实转写、结束录音和取消后重试。
+准备好本地语音组件后，可使用 16 kHz、单声道、PCM WAV 验证真实模型转写、流式结果和取消后重试：
+
+```powershell
+node runtime/acceptance.mjs path/to/16k-mono.wav
+```
+
+安装包和 Windows 沙盒验证方法见 [Windows 验收](docs/WINDOWS_ACCEPTANCE.md)。音频样本测试与真实麦克风测试分别记录。
+
+## 项目结构
+
+| 目录 | 内容 |
+| --- | --- |
+| `src/` | React / TypeScript 界面 |
+| `src-tauri/` | Rust / Tauri 桌面、快捷键、输出与本地存储 |
+| `runtime/` | SenseVoice、Silero VAD 和 pi-ai 模型接口 |
+| `scripts/` | 运行时准备、打包和验收脚本 |
+| `openspec/` | 功能设计与规格 |
+| `docs/` | 项目文档及历史研究记录 |
+
+## 来源与许可
+
+[MIT License](LICENSE) · [开源来源](THIRD_PARTY.md) · [第三方通知](THIRD_PARTY_NOTICES.md)
+
+语音模型和第三方组件各自适用其上游许可证。模型下载位置和校验值固定在 `runtime/speech-assets.json`；保留的上游代码及提示词来源见 `runtime/opentypeless-provenance.json`。

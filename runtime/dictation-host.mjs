@@ -1,7 +1,9 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { maximumSamples, sampleRate } from './dictation-segments.mjs'
 
-const limitQueuedSamples = 2 * sampleRate
+// Capture can get ahead of inference while the local worker reloads after cancellation.
+const limitQueuedSamples = 10 * sampleRate
+const workerBatchBytes = 2 * sampleRate * Int16Array.BYTES_PER_ELEMENT
 
 function fail(message, status) {
   throw Object.assign(new Error(message), { status })
@@ -133,14 +135,16 @@ export class DictationHost {
       let dirty = false
       while (!jobSignal.aborted) {
         if (session.queue.length) {
-          const chunks = session.queue.splice(0)
-          const audio = Buffer.concat(chunks)
-          const update = await remote('/stream/audio', audio)
-          session.queued -= audio.length / 2
-          if (update.sealed.length > session.sealed.length) {
-            session.sealed = update.sealed
-            session.partial = null
-            session.revision++
+          const audio = Buffer.concat(session.queue.splice(0))
+          for (let offset = 0; offset < audio.length; offset += workerBatchBytes) {
+            const batch = audio.subarray(offset, offset + workerBatchBytes)
+            const update = await remote('/stream/audio', batch)
+            session.queued -= batch.length / Int16Array.BYTES_PER_ELEMENT
+            if (update.sealed.length > session.sealed.length) {
+              session.sealed = update.sealed
+              session.partial = null
+              session.revision++
+            }
           }
           dirty = true
         }

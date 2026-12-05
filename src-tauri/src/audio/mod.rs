@@ -99,6 +99,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn speech_captured_during_stt_startup_is_preserved_in_order() {
+        let (audio_tx, mut audio_rx) = tokio::sync::mpsc::channel(2);
+        let captured = Arc::new(Notify::new());
+        let connect = Arc::new(Notify::new());
+        let startup = tokio::spawn({
+            let captured = captured.clone();
+            let connect = connect.clone();
+            async move {
+                await_recording_startup(
+                    async move {
+                        audio_tx.send(vec![1u8, 2, 3, 4]).await.unwrap();
+                        audio_tx.send(vec![5u8, 6]).await.unwrap();
+                        captured.notify_one();
+                        Ok::<_, &'static str>(42)
+                    },
+                    async move {
+                        connect.notified().await;
+                        Ok::<_, &'static str>(())
+                    },
+                )
+                .await
+            }
+        });
+
+        tokio::time::timeout(Duration::from_secs(1), captured.notified())
+            .await
+            .expect("microphone must capture before STT is ready");
+        assert!(!startup.is_finished());
+        assert_eq!(audio_rx.len(), 2, "startup audio must remain buffered");
+        connect.notify_one();
+        assert_eq!(startup.await.unwrap().unwrap(), 42);
+        assert_eq!(audio_rx.recv().await.unwrap(), vec![1, 2, 3, 4]);
+        assert_eq!(audio_rx.recv().await.unwrap(), vec![5, 6]);
+        assert_eq!(audio_rx.recv().await, None);
+    }
+
+    #[tokio::test]
     async fn recording_startup_times_out_once() {
         let result = await_recording_startup_with_timeout(
             std::future::pending::<Result<u32, &'static str>>(),

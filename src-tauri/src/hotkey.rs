@@ -13,8 +13,6 @@ use tauri::Emitter;
 use tauri::Manager;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-static ESCAPE_REGISTRATION_LOCK: Mutex<()> = Mutex::new(());
-
 fn escape_cancels_state(state: pipeline::PipelineState) -> bool {
     matches!(
         state,
@@ -40,9 +38,13 @@ fn escape_is_configured(handle: &tauri::AppHandle) -> bool {
 /// Own Escape only while dictation can still be cancelled. In particular, leave
 /// Escape available to the foreground application at idle and during insertion.
 pub(crate) fn sync_escape_shortcut(handle: &tauri::AppHandle) {
-    let _guard = ESCAPE_REGISTRATION_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let app = handle.clone();
+    // Registration waits for the main thread internally. Serialize it there
+    // instead of holding a lock that the main thread may also need.
+    let _ = handle.run_on_main_thread(move || sync_escape_shortcut_on_main_thread(&app));
+}
+
+fn sync_escape_shortcut_on_main_thread(handle: &tauri::AppHandle) {
     if escape_is_configured(handle) {
         return;
     }

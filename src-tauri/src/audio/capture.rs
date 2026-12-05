@@ -79,6 +79,10 @@ impl Default for AudioConfig {
 /// ~24 MB of i16 samples ≈ 12.5 min at 16kHz mono, matching the STT provider limits.
 const MAX_BUFFER_SAMPLES: usize = 12 * 1024 * 1024;
 const AUDIO_CHANNEL_BUFFER_DURATION_MS: u32 = 60_000;
+// The WebView sends 50 ms PCM packets while the speech provider is still connecting.
+const WINDOWS_BROWSER_PCM_PACKET_MS: u128 = 50;
+const WINDOWS_BROWSER_PCM_QUEUE_CAPACITY: usize =
+    super::STARTUP_TIMEOUT.as_millis().div_ceil(WINDOWS_BROWSER_PCM_PACKET_MS) as usize + 1;
 
 fn audio_channel_capacity(config: &AudioConfig) -> usize {
     let chunk_duration_ms = config.chunk_duration_ms.max(1);
@@ -102,7 +106,12 @@ impl AudioCaptureHandle {
 
     pub fn start_for_provider(config: AudioConfig, provider: &str, app: &tauri::AppHandle) -> Result<(Self, mpsc::Receiver<Vec<u8>>)> {
         if provider != "sensevoice-local" { return Self::start(config); }
-        let (audio_tx, audio_rx) = mpsc::channel(if cfg!(windows) { 40 } else { 1 });
+        let capacity = if cfg!(windows) {
+            WINDOWS_BROWSER_PCM_QUEUE_CAPACITY
+        } else {
+            1
+        };
+        let (audio_tx, audio_rx) = mpsc::channel(capacity);
         let (notifier, waiter) = capture_startup_channel();
         let volume = Arc::new(Mutex::new(0.0));
         let state = Arc::new(Mutex::new(CaptureState::Starting));

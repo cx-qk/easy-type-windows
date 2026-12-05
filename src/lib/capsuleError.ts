@@ -50,6 +50,7 @@ function isStructuredCapsuleErrorKey(code: string): code is CapsuleErrorKey {
 
 export function capsuleErrorKeyFromPayload(payload: PipelineErrorPayload): CapsuleErrorKey {
   if (typeof payload !== 'string') {
+    if (payload.code === 'audio_capture_failed') return 'audio_failed'
     return isStructuredCapsuleErrorKey(payload.code) ? payload.code : 'unknown'
   }
 

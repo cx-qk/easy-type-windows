@@ -4,6 +4,8 @@ use std::time::Duration;
 use super::{SttConfig, SttProvider, TranscriptEvent, whisper_compat::WhisperCompatProvider};
 use crate::{error::AppError, local_runtime};
 
+static SPEECH_SESSION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Default)]
 pub struct SenseVoiceProvider {
     audio: Vec<u8>,
@@ -20,6 +22,7 @@ struct SpeechSession {
     revision: u32,
     interval: tokio::time::Interval,
     finished: bool,
+    session_guard: Option<tokio::sync::MutexGuard<'static, ()>>,
 }
 
 #[derive(Deserialize)]
@@ -64,21 +67,33 @@ async fn wait_for_speech_cache() -> Result<(), AppError> {
 
 impl SpeechSession {
     async fn open(language: &str) -> Result<Self, AppError> {
+        Self::open_at(local_runtime::connection().await?, language).await
+    }
+
+    async fn open_at(connection: local_runtime::Connection, language: &str) -> Result<Self, AppError> {
         let mut interval = tokio::time::interval(Duration::from_millis(45));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let session = Self {
             client: reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build()?,
-            connection: local_runtime::connection().await?,
+            connection,
             id: uuid::Uuid::new_v4().to_string(),
             samples: 0,
             revision: 0,
             interval,
             finished: false,
+            session_guard: Some(SPEECH_SESSION_LOCK.lock().await),
         };
-        session.request::<serde_json::Value>(
-            reqwest::Method::POST, "start", &[("language", language)], None,
-        ).await?;
-        Ok(session)
+        let language = language.to_owned();
+        // Let the start request settle even if the microphone setup is cancelled.
+        // The task then drops the abandoned session and sends its cancel in order.
+        tokio::spawn(async move {
+            session.request::<serde_json::Value>(
+                reqwest::Method::POST, "start", &[("language", &language)], None,
+            ).await?;
+            Ok(session)
+        })
+        .await
+        .map_err(|error| AppError::Network(format!("SenseVoice startup task failed: {error}")))?
     }
 
     async fn request<T: serde::de::DeserializeOwned>(
@@ -164,7 +179,11 @@ impl Drop for SpeechSession {
         let client = self.client.clone();
         let id = self.id.clone();
         let token = self.connection.token.clone();
+        let session_guard = self.session_guard.take();
         runtime.spawn(async move {
+            // The runtime waits for a cancelled worker when it receives the next start.
+            // Keep the guard until it has received this cancellation.
+            let _session_guard = session_guard;
             let _ = client.post(target).query(&[("id", id)]).bearer_auth(token).send().await;
         });
     }
@@ -232,6 +251,68 @@ impl SttProvider for SenseVoiceProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn receive_request(listener: &TcpListener) -> (TcpStream, String) {
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .expect("timed out waiting for the runtime request")
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut request = String::new();
+        stream.read_line(&mut request).await.unwrap();
+        loop {
+            let mut header = String::new();
+            if stream.read_line(&mut header).await.unwrap() == 0 || header == "\r\n" {
+                break;
+            }
+        }
+        (stream.into_inner(), request)
+    }
+
+    async fn acknowledge(stream: &mut TcpStream) {
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            .await
+            .unwrap();
+        stream.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn retry_waits_for_an_abandoned_start_and_its_cancellation() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let connection = local_runtime::Connection {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            token: "test-token".into(),
+        };
+        let first_connection = connection.clone();
+        let first = tokio::spawn(async move { SpeechSession::open_at(first_connection, "en").await });
+        let (mut first_stream, first_request) = receive_request(&listener).await;
+        let first_id = first_request
+            .strip_prefix("POST /dictation/start?id=")
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap();
+
+        first.abort();
+        assert!(matches!(first.await, Err(error) if error.is_cancelled()));
+        let second = tokio::spawn(async move { SpeechSession::open_at(connection, "en").await });
+        acknowledge(&mut first_stream).await;
+        let (mut cancel_stream, cancel_request) = receive_request(&listener).await;
+        assert!(cancel_request.starts_with(&format!("POST /dictation/cancel?id={first_id} ")));
+        assert!(tokio::time::timeout(Duration::from_millis(50), listener.accept()).await.is_err());
+
+        acknowledge(&mut cancel_stream).await;
+        let (mut second_stream, second_request) = receive_request(&listener).await;
+        assert!(second_request.starts_with("POST /dictation/start?id="));
+        assert!(!second_request.contains(first_id));
+        acknowledge(&mut second_stream).await;
+        let mut session = second.await.unwrap().unwrap();
+        session.finished = true;
+    }
+
     #[tokio::test]
     async fn oversize_audio_is_rejected_without_discarding_the_previous_recording() {
         let mut provider = SenseVoiceProvider::default();

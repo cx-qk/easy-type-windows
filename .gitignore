@@ -65,3 +65,6 @@ docs/superpowers/
 
 # Local isolated worktrees
 .worktrees/
+
+# Local Codex launcher
+/start-codex.cmd

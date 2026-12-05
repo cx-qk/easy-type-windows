@@ -45,7 +45,7 @@ export class PcmRecording {
     this.lifetime.signal.throwIfAborted()
   }
 
-  async start(onError: (error: Error) => void) {
+  private async acquireStream() {
     let stream: MediaStream
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -76,6 +76,10 @@ export class PcmRecording {
       this.abortIfDisposed()
     }
     this.stream = stream
+    return stream
+  }
+
+  private async acquireContext() {
     let context = await this.takePreparedContext?.()?.catch(() => undefined)
     if (context && this.lifetime.signal.aborted) await context.close()
     this.abortIfDisposed()
@@ -86,6 +90,21 @@ export class PcmRecording {
       this.context = context
       await context.audioWorklet.addModule(workletUrl)
     }
+    this.abortIfDisposed()
+    return context
+  }
+
+  async start(onError: (error: Error) => void) {
+    this.abortIfDisposed()
+    // Request the device first, but prepare the worklet while it is opening.
+    // Avoid loading the module only after microphone access has been granted.
+    const [stream, context] = await Promise.all([
+      this.acquireStream(),
+      this.acquireContext(),
+    ]).catch(async (error) => {
+      await this.dispose()
+      throw error
+    })
     this.abortIfDisposed()
     const node = new AudioWorkletNode(context, 'speech-pcm', {
       numberOfInputs: 1,

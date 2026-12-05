@@ -1,7 +1,7 @@
 import { useAppStore } from '../../stores/appStore'
 import { LocalModelsPane } from '../LocalModelsPane'
 import { useEffect, useState } from 'react'
-import { previouslySelectedMicrophone } from '../../lib/microphone'
+import { listMicrophones, previouslySelectedMicrophone } from '../../lib/microphone'
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { NativeSelect } from '@/components/ui/native-select'
@@ -12,21 +12,15 @@ export function LocalSpeechPane() {
     update = useAppStore((s) => s.updateConfig)
   const microphone = config.microphone_device ??
     previouslySelectedMicrophone() ?? { id: '', label: '' }
-  const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
+  const [devices, setDevices] = useState<Awaited<ReturnType<typeof listMicrophones>>>([])
   const pipelineState = useAppStore((s) => s.pipelineState)
   useEffect(() => {
     let active = true
     const media = navigator.mediaDevices
     const refresh = () => {
-      void media
-        ?.enumerateDevices()
-        .then((items) => {
-          if (active)
-            setDevices(
-              items.filter(
-                (d) => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default',
-              ),
-            )
+      void listMicrophones()
+        .then((devices) => {
+          if (active) setDevices(devices)
         })
         .catch(() => {})
     }

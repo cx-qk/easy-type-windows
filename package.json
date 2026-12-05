@@ -1,9 +1,9 @@
 {
-  "name": "easy-type",
+  "name": "easy-type-windows",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Local voice typing with DSH SenseVoice and LFM2.5",
+  "description": "Windows voice typing with local SenseVoice speech recognition and optional AI text polishing",
   "keywords": [
     "speech-to-text",
     "stt",
@@ -14,11 +14,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/tover0314-w/opentypeless"
+    "url": "https://github.com/cx-qk/easy-type-windows.git"
   },
-  "homepage": "https://www.opentypeless.com",
+  "homepage": "https://github.com/cx-qk/easy-type-windows#readme",
   "bugs": {
-    "url": "https://github.com/tover0314-w/opentypeless/issues"
+    "url": "https://github.com/cx-qk/easy-type-windows/issues"
   },
   "author": "OpenTypeless Contributors",
   "license": "MIT",
@@ -51,7 +51,7 @@
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
     "framer-motion": "^11.18",
-    "i18next": "^24.2",
+    "i18next": "26.3.4",
     "lucide-react": "^0.460",
     "radix-ui": "^1.8.1",
     "react": "^19.1.0",

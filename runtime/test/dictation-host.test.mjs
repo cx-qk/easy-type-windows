@@ -37,6 +37,43 @@ test('cancelling a cold recording releases the next recording', async () => {
   }
 })
 
+test('buffers audio during a cold start and sends bounded batches to the worker', async () => {
+  const coldStart = Promise.withResolvers()
+  const received = []
+  const server = createServer(async (request, response) => {
+    let bytes = 0
+    for await (const chunk of request) bytes += chunk.length
+    if (request.url === '/stream/audio') received.push(bytes)
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ sealed: [] }))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const host = new DictationHost({
+    snapshot: () => ({ phase: 'standby' }),
+    async enqueue(job, signal) {
+      await coldStart.promise
+      return job({ url: 'http://127.0.0.1:' + server.address().port, token: 'test' }, signal)
+    },
+  })
+  try {
+    await host.start(session, 'zh')
+    for (let offset = 0; offset < 32_800; offset += 800) {
+      host.audio(session, offset, Buffer.alloc(1600))
+    }
+    host.finish(session, 32_800)
+    const finished = host.active.job
+    coldStart.resolve()
+    await finished
+    assert.equal(host.result(session).state, 'finished')
+    assert.deepEqual(received, [64_000, 1600])
+  } finally {
+    coldStart.resolve()
+    await host.close()
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 test('the host accepts PCM and EOS during a decode, ignores its late preview, and closes all pending PCM', async () => {
   let waitingPreview
   const calls = []
