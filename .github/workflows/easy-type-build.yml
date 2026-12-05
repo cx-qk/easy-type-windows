@@ -32,6 +32,7 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run runtime:test
+      - run: npm run desktop:prepare
       - run: cargo test --manifest-path src-tauri/Cargo.toml --all-targets --locked
       - run: npm run desktop:build -- --target ${{ matrix.target }} --bundles nsis
         env:

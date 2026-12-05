@@ -11,6 +11,7 @@ npm run build
 npm run lint
 npm test
 npm run runtime:test
+npm run desktop:prepare
 cargo test --manifest-path src-tauri/Cargo.toml --all-targets --locked
 npm run desktop:build -- --bundles nsis
 node scripts/verify-desktop-package.mjs --staged
