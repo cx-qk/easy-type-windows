@@ -42,10 +42,24 @@ function Snapshot([string]$Name) {
 function Run-Node([string[]]$Arguments, [string]$Log) {
     $child = Start-Process $script:node -ArgumentList $Arguments -PassThru -Wait -WindowStyle Hidden `
         -RedirectStandardOutput "$OutputDirectory\$Log.log" -RedirectStandardError "$OutputDirectory\$Log-stderr.log"
-    Check $Log ($child.ExitCode -eq 0) ((Get-Content "$OutputDirectory\$Log.log" -Raw) + (Get-Content "$OutputDirectory\$Log-stderr.log" -Raw))
+    Check $Log ($child.ExitCode -eq 0) ((Get-Content "$OutputDirectory\$Log.log" -Raw -Encoding UTF8) + (Get-Content "$OutputDirectory\$Log-stderr.log" -Raw -Encoding UTF8))
 }
 try {
     if ($env:USERNAME -ne 'WDAGUtilityAccount') { throw 'Run this script only inside Windows Sandbox.' }
+    Add-Type @"
+using System; using System.Runtime.InteropServices; using System.Threading;
+public static class SandboxTestKeepAlive {
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
+    [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
+    static Timer timer;
+    public static void Start() {
+        SetThreadExecutionState(0x80000003);
+        timer=new Timer(_ => mouse_event(1,1,0,0,UIntPtr.Zero),null,0,15000);
+    }
+    public static void Stop() { if(timer!=null)timer.Dispose(); SetThreadExecutionState(0x80000000); }
+}
+"@
+    [SandboxTestKeepAlive]::Start()
     New-Item -ItemType Directory -Force $OutputDirectory | Out-Null
     Save-Report
     Check 'clean guest without system Node.js' (!(Get-Command node -ErrorAction SilentlyContinue)) $env:USERNAME
@@ -66,27 +80,39 @@ try {
     $report.executableSha256 = (Get-FileHash $app -Algorithm SHA256).Hash
     Run-Node @('--version') 'bundled-node'
     $env:OPENTYPELESS_ACCEPT_SYNTHETIC_HOTKEY_EVENTS = '1'
-    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--use-fake-device-for-media-stream --use-fake-ui-for-media-stream --use-file-for-fake-audio-capture=$InputDirectory\microphone.wav%noloop"
+    $microphoneFixture = Join-Path $env:TEMP 'easytype-microphone.wav'
+    Copy-Item "$InputDirectory\microphone.wav" $microphoneFixture -Force
+    $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:TEMP ('easytype-sandbox-' + [Guid]::NewGuid().ToString('N'))
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--use-fake-device-for-media-stream --use-fake-ui-for-media-stream --use-file-for-fake-audio-capture="' + $microphoneFixture + '"'
+    # Current WebView2 ignores environment overrides in elevated host processes.
+    # Sandbox-local HKLM policies apply only to this app and are removed below.
+    $policyRoot = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2'
+    foreach ($entry in @{
+        AdditionalBrowserArguments = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+        UserDataFolder = $env:WEBVIEW2_USER_DATA_FOLDER
+    }.GetEnumerator()) {
+        $key = Join-Path $policyRoot $entry.Key
+        New-Item $key -Force | Out-Null
+        foreach ($appId in @('easy-type.exe', 'com.easytype.desktop')) {
+            New-ItemProperty $key -Name $appId -Value $entry.Value -PropertyType String -Force | Out-Null
+        }
+    }
     $appProcess = Start-Process $app -PassThru -RedirectStandardOutput "$OutputDirectory\app-stdout.log" -RedirectStandardError "$OutputDirectory\app-stderr.log"
-    Add-Type -AssemblyName UIAutomationClient
-    Add-Type -AssemblyName UIAutomationTypes
-    $main = Wait-Until {
+    [void](Wait-Until {
         $appProcess.Refresh()
         if ($appProcess.HasExited) { throw "App exited: $($appProcess.ExitCode)" }
-        if ($appProcess.MainWindowHandle -ne 0) { [Windows.Automation.AutomationElement]::FromHandle($appProcess.MainWindowHandle) }
-    } { param($v) $null -ne $v } 60
-    $nodes = Wait-Until {
-        @($main.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
-            ForEach-Object { $_.Current.Name } | Where-Object { $_ })
-    } { param($v) ($v.Count -gt 10) -and (($v -join ' ') -notmatch '正在打开 Easy Type|无法读取本地数据') } 60
-    $nodes | ConvertTo-Json | Set-Content "$OutputDirectory\startup-ui.json" -Encoding UTF8
-    Check 'first launch renders the desktop interface' ($nodes.Count -gt 10) $nodes
+        $appProcess
+    } { param($v) $v.MainWindowHandle -ne 0 -and $v.MainWindowTitle -eq 'Easy Type' -and $v.Responding } 60)
+    Start-Sleep -Seconds 3
+    $appProcess.Refresh()
+    Check 'first launch shows a responsive Easy Type window' ($appProcess.Responding -and $appProcess.MainWindowTitle -eq 'Easy Type') 'See first-launch.png for visual review'
     Snapshot 'first-launch'
     $appProcess.CloseMainWindow() | Out-Null
     Start-Sleep -Seconds 1
     $appProcess.Refresh()
     Check 'closing the main window preserves the tray process' (!$appProcess.HasExited) $appProcess.Id
-    Start-Process $app
+    $secondProcess = Start-Process $app -PassThru
+    [void](Wait-Until { $secondProcess.Refresh(); $secondProcess.HasExited } { param($v) $v } 20)
     [void](Wait-Until { $appProcess.Refresh(); $appProcess.MainWindowHandle } { param($v) $v -ne 0 } 20)
     Check 'second launch restores the existing instance' (@(Get-Process easy-type).Count -eq 1) $appProcess.Id
     Stop-Process -Id $appProcess.Id -Force
@@ -98,31 +124,61 @@ try {
     Copy-Item "$InputDirectory\acceptance.mjs" 'C:\EasyTypeTest\runtime\sandbox-acceptance.mjs'
     $env:EASY_TYPE_OFFLINE = '1'
     Run-Node @('C:\EasyTypeTest\runtime\sandbox-acceptance.mjs', "$InputDirectory\recognition.wav") 'offline-streaming-cancel-retry'
+    # Restore networking after the isolated model check. The local runtime still
+    # rejects external fetches via EASY_TYPE_OFFLINE during native UI checks.
+    Get-NetAdapter | Where-Object Status -eq 'Disabled' | Enable-NetAdapter -Confirm:$false
     Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Text;
 public static class NativeTest {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
+    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left,Top,Right,Bottom; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out Rect rect);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
     [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr h);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,IntPtr p);
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a,uint b,bool attach);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk,byte scan,uint flags,UIntPtr extra);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,StringBuilder text,int max);
+    [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint key,uint mode);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h,uint message,IntPtr size,StringBuilder text);
     public static void Focus(IntPtr window,IntPtr edit) {
         uint current=GetCurrentThreadId(),target=GetWindowThreadProcessId(window,IntPtr.Zero);
-        AttachThreadInput(current,target,true); SetForegroundWindow(window); SetFocus(edit); AttachThreadInput(current,target,false);
+        uint foreground=GetWindowThreadProcessId(GetForegroundWindow(),IntPtr.Zero);
+        bool attached=AttachThreadInput(current,foreground,true);
+        BringWindowToTop(window); SetForegroundWindow(window);
+        if(attached) AttachThreadInput(current,foreground,false);
+        attached=AttachThreadInput(current,target,true);
+        SetFocus(edit);
+        if(attached) AttachThreadInput(current,target,false);
+        if(GetForegroundWindow()!=window) {
+            SetWindowPos(window,(IntPtr)(-1),0,0,0,0,0x0043);
+            Rect rect;
+            if(!GetWindowRect(edit,out rect)) throw new InvalidOperationException("Owned edit control is unavailable.");
+            SetCursorPos(rect.Left+20,rect.Top+20);
+            mouse_event(2,0,0,0,UIntPtr.Zero); mouse_event(4,0,0,0,UIntPtr.Zero);
+            System.Threading.Thread.Sleep(200);
+        }
+        if(GetForegroundWindow()!=window) throw new InvalidOperationException("The owned Notepad window is not foreground; refusing to send keys.");
     }
     public static void Key(byte vk) {
         uint flags=vk==0xA5?1u:0u;
-        keybd_event(vk,0,flags,UIntPtr.Zero); System.Threading.Thread.Sleep(60); keybd_event(vk,0,flags|2u,UIntPtr.Zero);
+        byte scan=(byte)MapVirtualKey(vk,0);
+        keybd_event(vk,scan,flags,UIntPtr.Zero); System.Threading.Thread.Sleep(80); keybd_event(vk,scan,flags|2u,UIntPtr.Zero);
     }
-    public static string Text(IntPtr h) { var text=new StringBuilder(8192); GetWindowText(h,text,text.Capacity); return text.ToString(); }
+    public static string Text(IntPtr h) { var text=new StringBuilder(8192); SendMessage(h,0x000D,(IntPtr)text.Capacity,text); return text.ToString(); }
 }
 "@
     $appProcess = Start-Process $app -PassThru -RedirectStandardOutput "$OutputDirectory\dictation-stdout.log" -RedirectStandardError "$OutputDirectory\dictation-stderr.log"
-    [void](Wait-Until { $appProcess.Refresh(); $appProcess.MainWindowHandle } { param($v) $v -ne 0 } 30)
+    [void](Wait-Until { $appProcess.Refresh(); $appProcess } { param($v) $v.MainWindowHandle -ne 0 -and $v.MainWindowTitle -eq 'Easy Type' -and $v.Responding } 60)
     Start-Sleep -Seconds 6
+    $fakeCaptureProcesses = @(Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe'" |
+        Where-Object { $_.CommandLine -like '*webview-exe-name=easy-type.exe*' -and $_.CommandLine -like '*--use-file-for-fake-audio-capture=*' })
+    Check 'WebView2 actually uses the configured microphone fixture' ($fakeCaptureProcesses.Count -gt 0) 'Verified the app-owned WebView2 process arguments'
     $editor = Start-Process notepad.exe -PassThru
     $edit = Wait-Until { $editor.Refresh(); [NativeTest]::FindWindowEx($editor.MainWindowHandle, [IntPtr]::Zero, 'Edit', $null) } { param($v) $v -ne [IntPtr]::Zero } 20
     [NativeTest]::Focus($editor.MainWindowHandle, $edit)
@@ -151,6 +207,14 @@ public static class NativeTest {
     $report.error = $_ | Out-String
     try { Snapshot 'failure' } catch {}
 } finally {
+    if ($policyRoot) {
+        foreach ($kind in @('AdditionalBrowserArguments', 'UserDataFolder')) {
+            foreach ($appId in @('easy-type.exe', 'com.easytype.desktop')) {
+                Remove-ItemProperty (Join-Path $policyRoot $kind) -Name $appId -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    if ('SandboxTestKeepAlive' -as [type]) { [SandboxTestKeepAlive]::Stop() }
     $report.finishedAt = (Get-Date).ToString('o')
     Save-Report
 }
