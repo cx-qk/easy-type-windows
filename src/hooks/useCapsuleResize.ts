@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { invoke } from '@tauri-apps/api/core'
 import { useAppStore, type PipelineState } from '../stores/appStore'
 
 interface CapsuleSize {
@@ -46,8 +47,6 @@ export function getCapsuleResizePosition(
   }
 }
 
-const CAPSULE_BOTTOM_MARGIN = 80
-
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), Math.max(min, max))
 }
@@ -58,10 +57,9 @@ export function getCapsuleBottomCenterPosition(
 ): PhysicalPoint {
   const physicalWidth = Math.round(logicalSize.width * monitor.scaleFactor)
   const physicalHeight = Math.round(logicalSize.height * monitor.scaleFactor)
-  const margin = Math.round(CAPSULE_BOTTOM_MARGIN * monitor.scaleFactor)
   const { position, size } = monitor.workArea
   const centeredX = position.x + Math.round((size.width - physicalWidth) / 2)
-  const bottomY = position.y + size.height - physicalHeight - margin
+  const bottomY = position.y + size.height - physicalHeight
 
   return {
     x: clamp(centeredX, position.x, position.x + size.width - physicalWidth),
@@ -213,6 +211,7 @@ export function useCapsuleResize() {
           PhysicalPosition,
           availableMonitors,
           currentMonitor,
+          cursorPosition,
           primaryMonitor,
           monitorFromPoint,
           Window,
@@ -220,7 +219,14 @@ export function useCapsuleResize() {
           if (!isCurrent()) return
 
           const win = getCurrentWindow()
+          const updateVisibility = () =>
+            (shouldShow ? invoke('present_capsule') : win.hide()).catch(() => {})
           const anchorMonitor = async () => {
+            const pointer = await cursorPosition().catch(() => null)
+            if (pointer) {
+              const monitor = await monitorFromPoint(pointer.x, pointer.y).catch(() => null)
+              if (monitor) return monitor
+            }
             try {
               const main = await Window.getByLabel('main')
               if (main) {
@@ -276,11 +282,7 @@ export function useCapsuleResize() {
             }
 
             if (!isCurrent()) return
-            if (shouldShow) {
-              await win.show().catch(() => {})
-            } else {
-              await win.hide().catch(() => {})
-            }
+            await updateVisibility()
             if (!isCurrent()) return
 
             initialized.current = true
@@ -321,12 +323,7 @@ export function useCapsuleResize() {
               if (shouldAnchor) {
                 const anchor = await anchorMonitor()
                 if (!isCurrent()) return
-                if (
-                  anchor &&
-                  (!monitor ||
-                    anchor.position.x !== monitor.position.x ||
-                    anchor.position.y !== monitor.position.y)
-                ) {
+                if (anchor) {
                   const centered = getCapsuleBottomCenterPosition(anchor, {
                     width: windowWidth,
                     height: windowHeight,
@@ -397,11 +394,7 @@ export function useCapsuleResize() {
           }
 
           if (!isCurrent()) return
-          if (shouldShow) {
-            await win.show().catch(() => {})
-          } else {
-            await win.hide().catch(() => {})
-          }
+          await updateVisibility()
           if (!isCurrent()) return
         },
       )

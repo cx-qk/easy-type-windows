@@ -95,8 +95,9 @@ export function useSpeechCapture() {
         }
         if (session.ending) return
         void listMicrophones().catch(() => {})
-        await invoke('speech_capture_ready', { id })
-        // IPC acknowledgement can settle after a stop/cancel event or unmount.
+        // The native side marks PCM capture ready when it accepts the first audio packet.
+        if (!pcm) await invoke('speech_capture_ready', { id })
+        // WAV startup acknowledgement can settle after a stop/cancel event or unmount.
         if (disposed || session.ending || sessions.get(id) !== session) return
         session.meter = setInterval(() => {
           void invoke('speech_capture_volume', { id, volume: recording.amplitude() }).catch(
@@ -141,6 +142,13 @@ export function useSpeechCapture() {
     const ready = listen<Request>('speech:capture', (event) => {
       void handle(event.payload).catch((error) => fail(event.payload.id, error))
     })
+    const unsubscribeConfig = useAppStore.subscribe((state, previous) => {
+      const device = state.savedConfig?.microphone_device?.id ?? ''
+      if (device === (previous.savedConfig?.microphone_device?.id ?? '')) return
+      for (const { recording, ending } of sessions.values()) {
+        if (!ending && recording instanceof PcmRecording) recording.selectMicrophone(device)
+      }
+    })
     void ready
       .then(async () => {
         if (!disposed) {
@@ -151,6 +159,7 @@ export function useSpeechCapture() {
       .catch(console.error)
     return () => {
       disposed = true
+      unsubscribeConfig()
       void takePreparedContext()
         ?.then((context) => context.close())
         .catch(() => {})

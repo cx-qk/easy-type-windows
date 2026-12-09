@@ -73,8 +73,27 @@ impl WindowsKeys {
             .into_iter().find(|(trigger, key)| self.matches(*trigger) && self.pressed.contains(key))
     }
 
-    /// `already_down` snapshots modifiers on the first Right Alt edge, including
-    /// AltGr's synthetic Ctrl which production does not treat as a physical edge.
+    pub fn reconcile_released_keys(&mut self, mut is_down: impl FnMut(u32) -> bool) {
+        let owns_alt = self.alt_suppressed && !self.alt_replayed;
+        // Windows does not report a key as down when this hook suppressed its
+        // press. Keep owning those releases until the gesture ends or is reset.
+        self.pressed.retain(|&key| {
+            (key == RIGHT_ALT && owns_alt) || self.consumed.contains(&key) || is_down(key)
+        });
+    }
+
+    pub fn reset_after_pause(&mut self) -> Vec<NativeHotkeyEvent> {
+        let mut result = Decision::default();
+        self.cancel(&mut result);
+        self.pressed.clear();
+        self.consumed.clear();
+        self.alt_suppressed = false;
+        self.alt_replayed = false;
+        result.events
+    }
+
+    /// `already_down` snapshots modifiers on the first Right Alt edge, even
+    /// when the hook did not observe their down events.
     pub fn edge(&mut self, key: u32, down: bool, already_down: &[u32]) -> Decision {
         let mut result = Decision::default();
         if down {
@@ -171,6 +190,38 @@ mod tests {
             let up = keys.edge(RIGHT_ALT, false, &[]);
             assert!(!up.consume); assert!(up.events.is_empty());
         }
+    }
+    #[test]
+    fn missed_unrelated_key_release_does_not_block_the_next_right_alt() {
+        let mut keys = keys(&[NativeHotkeyTrigger::RightAlt]);
+        let other = 0x41;
+        keys.edge(other, true, &[]);
+        keys.reconcile_released_keys(|key| key == other);
+        assert!(keys.edge(RIGHT_ALT, true, &[]).events.is_empty());
+        keys.edge(RIGHT_ALT, false, &[]);
+
+        // Windows has the release even though the hook never received it.
+        keys.reconcile_released_keys(|_| false);
+        let down = keys.edge(RIGHT_ALT, true, &[]);
+        assert!(down.consume);
+        assert_eq!(down.events.len(), 1);
+        keys.reconcile_released_keys(|_| false);
+        assert!(keys.edge(RIGHT_ALT, true, &[]).events.is_empty());
+        assert_eq!(keys.edge(RIGHT_ALT, false, &[]).events[0].state, ShortcutState::Released);
+    }
+
+    #[test]
+    fn reset_after_pause_releases_a_cancelled_gesture_and_allows_a_new_one() {
+        let mut keys = keys(&[NativeHotkeyTrigger::RightAlt, NativeHotkeyTrigger::RightAltSpace]);
+        keys.edge(RIGHT_ALT, true, &[]);
+        let down = keys.edge(SPACE, true, &[]);
+        let gesture = down.events[0].gesture.as_ref().unwrap();
+        keys.reconcile_released_keys(|_| false);
+        assert_eq!(keys.reset_after_pause().len(), 1);
+        assert!(gesture.cancelled.load(Ordering::SeqCst));
+        let next = keys.edge(RIGHT_ALT, true, &[]);
+        assert!(next.consume);
+        assert_eq!(keys.edge(RIGHT_ALT, false, &[]).events.len(), 2);
     }
     #[test]
     fn alt_then_wrong_key_cancels_pending_start_and_replays_the_complete_chord() {

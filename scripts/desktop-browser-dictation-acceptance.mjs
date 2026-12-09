@@ -27,7 +27,6 @@ const app = spawn(executable, [], {
   env: {
     ...process.env,
     EASY_TYPE_OFFLINE: exercise === 'learning' ? '0' : '1',
-    OPENTYPELESS_ACCEPT_SYNTHETIC_HOTKEY_EVENTS: '1',
     WEBVIEW2_USER_DATA_FOLDER: resolve(output, 'webview-profile'),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: [
       '--remote-debugging-port=9447',

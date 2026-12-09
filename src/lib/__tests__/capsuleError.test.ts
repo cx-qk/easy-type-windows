@@ -75,11 +75,11 @@ describe('capsuleErrorKeyFromPayload', () => {
     })).toBe('dictation_output_incomplete')
   })
 
-  it('identifies a microphone interruption reported by the desktop capture bridge', () => {
+  it('identifies an audio processor failure reported by the desktop capture bridge', () => {
     expect(
       capsuleErrorKeyFromPayload({
         code: 'audio_capture_failed',
-        details: 'Microphone audio was interrupted',
+        details: 'Microphone audio processor stopped',
       }),
     ).toBe('audio_failed')
   })

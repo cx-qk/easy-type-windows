@@ -16,6 +16,7 @@ const windowApiMocks = vi.hoisted(() => ({
   getCurrentWindow: vi.fn(),
   availableMonitors: vi.fn(),
   currentMonitor: vi.fn(),
+  cursorPosition: vi.fn(),
   primaryMonitor: vi.fn(),
   getMainWindow: vi.fn(),
   monitorFromPoint: vi.fn(),
@@ -25,9 +26,11 @@ const windowApiMocks = vi.hoisted(() => ({
   outerPosition: vi.fn(),
   outerSize: vi.fn(),
   scaleFactor: vi.fn(),
-  show: vi.fn(),
+  invoke: vi.fn(),
   hide: vi.fn(),
 }))
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: windowApiMocks.invoke }))
 
 vi.mock('@tauri-apps/api/window', () => {
   class LogicalSize {
@@ -48,6 +51,7 @@ vi.mock('@tauri-apps/api/window', () => {
     getCurrentWindow: windowApiMocks.getCurrentWindow,
     availableMonitors: windowApiMocks.availableMonitors,
     currentMonitor: windowApiMocks.currentMonitor,
+    cursorPosition: windowApiMocks.cursorPosition,
     primaryMonitor: windowApiMocks.primaryMonitor,
     Window: { getByLabel: windowApiMocks.getMainWindow },
     monitorFromPoint: windowApiMocks.monitorFromPoint,
@@ -150,22 +154,22 @@ describe('capsule monitor geometry', () => {
     {
       name: 'primary monitor',
       workArea: { position: { x: 0, y: 0 }, size: { width: 1920, height: 1040 } },
-      expected: { x: 848, y: 900 },
+      expected: { x: 848, y: 980 },
     },
     {
       name: 'monitor to the right',
       workArea: { position: { x: 3440, y: 0 }, size: { width: 1920, height: 1040 } },
-      expected: { x: 4288, y: 900 },
+      expected: { x: 4288, y: 980 },
     },
     {
       name: 'monitor to the left',
       workArea: { position: { x: -1920, y: 0 }, size: { width: 1920, height: 1040 } },
-      expected: { x: -1072, y: 900 },
+      expected: { x: -1072, y: 980 },
     },
     {
       name: 'monitor above',
       workArea: { position: { x: 0, y: -1080 }, size: { width: 1920, height: 1040 } },
-      expected: { x: 848, y: -180 },
+      expected: { x: 848, y: -100 },
     },
   ])('uses the global work-area origin for the $name', ({ workArea, expected }) => {
     expect(
@@ -182,7 +186,7 @@ describe('capsule monitor geometry', () => {
         },
         logicalCapsuleSize,
       ),
-    ).toEqual({ x: 3032, y: 1290 })
+    ).toEqual({ x: 3032, y: 1410 })
   })
 
   it('supports a 200% scale factor without converting the global origin', () => {
@@ -194,7 +198,7 @@ describe('capsule monitor geometry', () => {
         },
         logicalCapsuleSize,
       ),
-    ).toEqual({ x: -2144, y: 1600 })
+    ).toEqual({ x: -2144, y: 1760 })
   })
 
   it('uses the work area rather than placing the capsule behind the taskbar', () => {
@@ -206,7 +210,7 @@ describe('capsule monitor geometry', () => {
         },
         logicalCapsuleSize,
       ),
-    ).toEqual({ x: 848, y: 900 })
+    ).toEqual({ x: 848, y: 980 })
   })
 
   it('preserves a capsule that is even partially visible on any monitor', () => {
@@ -300,7 +304,7 @@ describe('capsule monitor geometry', () => {
         monitors[0],
         logicalCapsuleSize,
       ),
-    ).toEqual({ x: 848, y: 900 })
+    ).toEqual({ x: 848, y: 980 })
   })
 })
 
@@ -335,11 +339,11 @@ describe('useCapsuleResize async updates', () => {
       outerPosition: windowApiMocks.outerPosition,
       outerSize: windowApiMocks.outerSize,
       scaleFactor: windowApiMocks.scaleFactor,
-      show: windowApiMocks.show,
       hide: windowApiMocks.hide,
     })
     windowApiMocks.availableMonitors.mockReset().mockResolvedValue([monitor])
     windowApiMocks.currentMonitor.mockReset().mockResolvedValue(monitor)
+    windowApiMocks.cursorPosition.mockReset().mockResolvedValue(null)
     windowApiMocks.primaryMonitor.mockReset().mockResolvedValue(monitor)
     windowApiMocks.getMainWindow.mockReset().mockResolvedValue(null)
     windowApiMocks.monitorFromPoint.mockReset().mockResolvedValue(null)
@@ -349,7 +353,7 @@ describe('useCapsuleResize async updates', () => {
     windowApiMocks.outerPosition.mockReset().mockResolvedValue({ x: 0, y: 0 })
     windowApiMocks.outerSize.mockReset().mockResolvedValue({ width: 60, height: 60 })
     windowApiMocks.scaleFactor.mockReset().mockResolvedValue(1)
-    windowApiMocks.show.mockReset().mockResolvedValue(undefined)
+    windowApiMocks.invoke.mockReset().mockResolvedValue(undefined)
     windowApiMocks.hide.mockReset().mockResolvedValue(undefined)
   })
 
@@ -382,21 +386,45 @@ describe('useCapsuleResize async updates', () => {
           pipelineError: pipelineState === 'idle' ? 'Recognition failed' : null,
         }),
       )
-      await waitFor(() => expect(windowApiMocks.show).toHaveBeenCalled())
+      await waitFor(() =>
+        expect(windowApiMocks.invoke).toHaveBeenCalledExactlyOnceWith('present_capsule'),
+      )
       const position = windowApiMocks.setPosition.mock.lastCall?.[0]
       const size = windowApiMocks.setSize.mock.lastCall?.[0]
       expect(position.x + size.width / 2).toBe(960)
-      expect(position.y).toBe(900)
+      expect(position.y).toBe(980)
     },
   )
+
+  it('opens at the bottom of the screen under the pointer', async () => {
+    const secondary = {
+      ...monitor,
+      position: { x: 1920, y: 0 },
+      workArea: { ...monitor.workArea, position: { x: 1920, y: 0 } },
+    }
+    windowApiMocks.availableMonitors.mockResolvedValue([monitor, secondary])
+    windowApiMocks.cursorPosition.mockResolvedValue({ x: 2300, y: 200 })
+    windowApiMocks.monitorFromPoint.mockResolvedValue(secondary)
+    useAppStore.setState({ pipelineState: 'preparing' })
+
+    render(createElement(HookHarness))
+
+    await waitFor(() =>
+      expect(windowApiMocks.invoke).toHaveBeenCalledExactlyOnceWith('present_capsule'),
+    )
+    expect(windowApiMocks.monitorFromPoint).toHaveBeenCalledWith(2300, 200)
+    expect(windowApiMocks.setPosition).toHaveBeenLastCalledWith({ x: 2768, y: 980 })
+  })
 
   it('keeps the native window in place when preparation becomes recording', async () => {
     useAppStore.setState({ pipelineState: 'preparing', dictationPreview: null })
     render(createElement(HookHarness))
-    await waitFor(() => expect(windowApiMocks.show).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(windowApiMocks.invoke).toHaveBeenCalledExactlyOnceWith('present_capsule'),
+    )
     expect(windowApiMocks.setSize.mock.lastCall?.[0]).toMatchObject({ width: 224, height: 60 })
     await act(async () => useAppStore.setState({ pipelineState: 'recording' }))
-    expect(windowApiMocks.show).toHaveBeenCalledTimes(1)
+    expect(windowApiMocks.invoke).toHaveBeenCalledExactlyOnceWith('present_capsule')
     expect(windowApiMocks.hide).not.toHaveBeenCalled()
     expect(windowApiMocks.setSize).toHaveBeenCalledTimes(1)
     expect(windowApiMocks.setPosition).toHaveBeenCalledTimes(1)
@@ -412,7 +440,7 @@ describe('useCapsuleResize async updates', () => {
     windowApiMocks.currentMonitor.mockReset()
     windowApiMocks.setSize.mockClear()
     windowApiMocks.setPosition.mockClear()
-    windowApiMocks.show.mockClear()
+    windowApiMocks.invoke.mockClear()
     windowApiMocks.hide.mockClear()
 
     let resolveFirstMonitor: (value: typeof monitor) => void = () => {}
@@ -450,7 +478,7 @@ describe('useCapsuleResize async updates', () => {
       [60, 60],
     ])
     expect(windowApiMocks.setPosition).toHaveBeenCalledTimes(1)
-    expect(windowApiMocks.show).not.toHaveBeenCalled()
+    expect(windowApiMocks.invoke).not.toHaveBeenCalled()
     expect(windowApiMocks.hide).toHaveBeenCalledTimes(1)
     expect(useAppStore.getState().contextMenuReady).toBe(false)
 
@@ -463,7 +491,7 @@ describe('useCapsuleResize async updates', () => {
     })
 
     await waitFor(() => {
-      expect(windowApiMocks.setPosition).toHaveBeenCalledWith(expect.objectContaining({ y: 100 }))
+      expect(windowApiMocks.setPosition).toHaveBeenCalledWith(expect.objectContaining({ y: 980 }))
     })
   })
 })

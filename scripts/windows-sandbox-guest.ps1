@@ -79,7 +79,6 @@ public static class SandboxTestKeepAlive {
     Check 'application and bundled Node installed' ((Test-Path $app) -and (Test-Path $node)) $app
     $report.executableSha256 = (Get-FileHash $app -Algorithm SHA256).Hash
     Run-Node @('--version') 'bundled-node'
-    $env:OPENTYPELESS_ACCEPT_SYNTHETIC_HOTKEY_EVENTS = '1'
     $microphoneFixture = Join-Path $env:TEMP 'easytype-microphone.wav'
     Copy-Item "$InputDirectory\microphone.wav" $microphoneFixture -Force
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:TEMP ('easytype-sandbox-' + [Guid]::NewGuid().ToString('N'))
@@ -165,10 +164,18 @@ public static class NativeTest {
         }
         if(GetForegroundWindow()!=window) throw new InvalidOperationException("The owned Notepad window is not foreground; refusing to send keys.");
     }
-    public static void Key(byte vk) {
+    private static void KeyEdge(byte vk, bool down) {
         uint flags=vk==0xA5?1u:0u;
         byte scan=(byte)MapVirtualKey(vk,0);
-        keybd_event(vk,scan,flags,UIntPtr.Zero); System.Threading.Thread.Sleep(80); keybd_event(vk,scan,flags|2u,UIntPtr.Zero);
+        keybd_event(vk,scan,down?flags:flags|2u,UIntPtr.Zero);
+    }
+    public static void Key(byte vk) {
+        KeyEdge(vk,true); System.Threading.Thread.Sleep(80); KeyEdge(vk,false);
+    }
+    public static void Chord(byte modifier, byte key) {
+        KeyEdge(modifier,true);
+        try { Key(key); }
+        finally { KeyEdge(modifier,false); }
     }
     public static string Text(IntPtr h) { var text=new StringBuilder(8192); SendMessage(h,0x000D,(IntPtr)text.Capacity,text); return text.ToString(); }
 }
@@ -183,11 +190,23 @@ public static class NativeTest {
     $edit = Wait-Until { $editor.Refresh(); [NativeTest]::FindWindowEx($editor.MainWindowHandle, [IntPtr]::Zero, 'Edit', $null) } { param($v) $v -ne [IntPtr]::Zero } 20
     [NativeTest]::Focus($editor.MainWindowHandle, $edit)
     Start-Sleep -Milliseconds 600
+    $escapeRegistration = 'Dictation Escape: wanted=true'
+    $dictationLog = Join-Path $OutputDirectory 'dictation-stdout.log'
+    $registrationsBefore = @(Select-String -LiteralPath $dictationLog -SimpleMatch $escapeRegistration).Count
+    [NativeTest]::Chord(0xA2, 0xA5)
+    [NativeTest]::Chord(0xA5, 0x42)
+    Start-Sleep -Milliseconds 500
+    $registrationsAfter = @(Select-String -LiteralPath $dictationLog -SimpleMatch $escapeRegistration).Count
+    Check 'Injected Ctrl+Right Alt and Right Alt+B do not start recording' `
+        ($registrationsAfter -eq $registrationsBefore -and ![NativeTest]::Text($edit)) 'The app did not arm the recording Escape shortcut and Notepad stayed empty'
+    [NativeTest]::Key(0x1B)
     [NativeTest]::Key(0xA5)
+    [void](Wait-Until { @(Select-String -LiteralPath $dictationLog -SimpleMatch $escapeRegistration).Count } `
+        { param($count) $count -gt $registrationsAfter } 5)
     Start-Sleep -Seconds 10
     [NativeTest]::Key(0xA5)
     $text = Wait-Until { [NativeTest]::Text($edit) } { param($v) $v -match '开饭时间' } 45
-    Check 'Right Alt captures fixture audio and inserts Chinese into Notepad' ($text -match '开饭时间') $text
+    Check 'Injected Right Alt starts and stops recording and inserts Chinese into Notepad' ($text -match '开饭时间') $text
     Snapshot 'dictation-output'
     [NativeTest]::Key(0xA5)
     Start-Sleep -Seconds 1

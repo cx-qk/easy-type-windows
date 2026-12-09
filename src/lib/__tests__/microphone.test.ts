@@ -19,11 +19,20 @@ it('keeps previously discovered microphones selectable when a fresh webview hide
     .mockResolvedValueOnce([defaultInput, internal])
   vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices } })
 
-  await expect(listMicrophones()).resolves.toEqual([])
+  await expect(listMicrophones()).resolves.toEqual({ defaultLabel: '', devices: [] })
   const options = [internal, virtual].map(({ deviceId, label }) => ({ deviceId, label }))
-  await expect(listMicrophones()).resolves.toEqual(options)
+  await expect(listMicrophones()).resolves.toEqual({
+    defaultLabel: 'System default',
+    devices: options,
+  })
   vi.resetModules()
   const freshWebview = await import('../microphone')
-  await expect(freshWebview.listMicrophones()).resolves.toEqual(options)
-  await expect(freshWebview.listMicrophones()).resolves.toEqual(options.slice(0, 1))
+  await expect(freshWebview.listMicrophones()).resolves.toEqual({
+    defaultLabel: '',
+    devices: options,
+  })
+  await expect(freshWebview.listMicrophones()).resolves.toEqual({
+    defaultLabel: 'System default',
+    devices: options.slice(0, 1),
+  })
 })

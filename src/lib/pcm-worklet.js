@@ -103,7 +103,7 @@ if (typeof globalThis.AudioWorkletProcessor === 'function') {
     process(inputs) {
       if (this.stopping && !this.sealed) this.seal()
       if (!this.sealed && inputs[0]?.length) this.resampler.push(inputs[0])
-      // The renderer connects this processor to the output clock, and it writes silence.
+      // Keep receiving input while a recording switches between microphones.
       return true
     }
   }

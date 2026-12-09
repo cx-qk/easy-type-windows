@@ -16,6 +16,41 @@ struct WindowState {
 
 struct MainWindowState(Mutex<Option<WindowState>>);
 
+#[tauri::command]
+pub fn present_capsule(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "capsule" {
+        return Err("Only the dictation capsule can request placement".into());
+    }
+
+    window.show().map_err(|error| error.to_string())?;
+
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+
+        let hwnd = window.hwnd().map_err(|error| error.to_string())?;
+        // Refresh the Z-order even when the window's topmost flag is already set.
+        let raised = unsafe {
+            SetWindowPos(
+                hwnd.0,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            )
+        };
+        if raised == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+    }
+
+    Ok(())
+}
+
 impl WindowState {
     fn valid(&self) -> bool {
         self.x > -1000 && self.y > -1000 && self.width >= 720 && self.height >= 480

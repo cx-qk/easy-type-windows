@@ -1195,6 +1195,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             desktop_ready,
+            window_state::present_capsule,
             audio::browser::speech_capture_host_ready,
             audio::browser::speech_capture_ready,
             audio::browser::speech_capture_volume,

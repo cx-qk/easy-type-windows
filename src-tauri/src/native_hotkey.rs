@@ -743,22 +743,24 @@ mod platform {
     use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering as AtomicOrdering};
     use std::sync::{mpsc, Arc};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{GetLastError, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD,
-        KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN,
+        KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, VK_CONTROL, VK_MENU, VK_LWIN, VK_PACKET, VK_RWIN,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
-        SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK,
-        KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_QUIT,
+        CallNextHookEx, DispatchMessageW, GetMessageW, KillTimer, PeekMessageW,
+        PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage,
+        UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
+        PM_NOREMOVE, WH_KEYBOARD_LL, WM_QUIT, WM_TIMER,
     };
 
     const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
-    const ACCEPT_SYNTHETIC_EVENTS_ENV: &str = "OPENTYPELESS_ACCEPT_SYNTHETIC_HOTKEY_EVENTS";
+    const KEY_STATE_CHECK_MS: u32 = 5_000;
+    const KEY_MONITOR_PAUSE: Duration = Duration::from_secs(30);
     const RELAY_MARKER: usize = 0x45545950;
 
     const WM_KEYDOWN: usize = 0x0100;
@@ -874,7 +876,6 @@ mod platform {
     struct CallbackContext {
         work: mpsc::Sender<NativeHotkeyEvent>,
         alive: Arc<AtomicBool>,
-        accept_synthetic: bool,
         hook: std::sync::Mutex<Option<HHOOK>>,
         state: std::sync::Mutex<WindowsKeys>,
     }
@@ -919,7 +920,6 @@ mod platform {
             let context = Box::into_raw(Box::new(CallbackContext {
                 work,
                 alive,
-                accept_synthetic: std::env::var(ACCEPT_SYNTHETIC_EVENTS_ENV).ok().as_deref() == Some("1"),
                 hook: std::sync::Mutex::new(None),
                 state: std::sync::Mutex::new(WindowsKeys::new(bindings)),
             }));
@@ -972,13 +972,36 @@ mod platform {
                 return;
             }
 
+            let key_state_timer = SetTimer(ptr::null_mut(), 0, KEY_STATE_CHECK_MS, None);
+            if key_state_timer == 0 {
+                tracing::warn!("Could not start keyboard state checks: {}", GetLastError());
+            }
+            let mut last_key_check = Instant::now();
             loop {
                 let result = GetMessageW(&mut message, ptr::null_mut(), 0, 0);
                 if result <= 0 {
                     break;
                 }
+                if key_state_timer != 0 && message.message == WM_TIMER
+                    && message.wParam == key_state_timer
+                {
+                    let now = Instant::now();
+                    let context = &*context;
+                    let mut state = context.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if now.duration_since(last_key_check) >= KEY_MONITOR_PAUSE {
+                        for event in state.reset_after_pause() {
+                            let _ = context.work.send(event);
+                        }
+                    }
+                    state.reconcile_released_keys(key_is_down);
+                    last_key_check = now;
+                    continue;
+                }
                 let _ = TranslateMessage(&message);
                 let _ = DispatchMessageW(&message);
+            }
+            if key_state_timer != 0 {
+                KillTimer(ptr::null_mut(), key_state_timer);
             }
 
             cleanup_context(context);
@@ -1016,20 +1039,23 @@ mod platform {
     ) -> LRESULT {
         if code == HC_ACTION as i32 && lparam != 0 {
             let keyboard = *(lparam as *const KBDLLHOOKSTRUCT);
-            if keyboard.dwExtraInfo == RELAY_MARKER {
+            // Pass through our own replay and Unicode text packets. Remote
+            // keyboards send real virtual-key codes even when Windows marks
+            // them as injected. Track the entire chord in that case.
+            if keyboard.dwExtraInfo == RELAY_MARKER || keyboard.vkCode == u32::from(VK_PACKET) {
                 return CallNextHookEx(ptr::null_mut(), code, wparam, lparam);
             }
-            let injected = (keyboard.flags & LLKHF_INJECTED) != 0;
-            if !injected || callback_context().is_some_and(|context| context.accept_synthetic) {
-                if dispatch_keyboard_event(&keyboard, wparam) {
-                    return 1;
-                }
-                if matches!(wparam, WM_KEYDOWN | WM_SYSKEYDOWN)
-                    && matches!(keyboard.vkCode, 0x08 | 0x20 | 0x2E | 0x30..=0x5A | 0x60..=0x6F | 0xBA..=0xE2) {
-                    let shortcut = [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].into_iter()
-                        .any(|modifier| GetAsyncKeyState(modifier as i32) < 0);
-                    crate::output::windows_dictation_learning::note_edit_key(shortcut);
-                }
+            if dispatch_keyboard_event(&keyboard, wparam) {
+                return 1;
+            }
+            if keyboard.flags & LLKHF_INJECTED == 0
+                && matches!(wparam, WM_KEYDOWN | WM_SYSKEYDOWN)
+                && matches!(keyboard.vkCode, 0x08 | 0x20 | 0x2E | 0x30..=0x5A | 0x60..=0x6F | 0xBA..=0xE2)
+            {
+                let shortcut = [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+                    .into_iter()
+                    .any(|modifier| GetAsyncKeyState(modifier as i32) < 0);
+                crate::output::windows_dictation_learning::note_edit_key(shortcut);
             }
         }
 
@@ -1052,8 +1078,9 @@ mod platform {
         let mut state = context.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut already_down = Vec::new();
         if vk_code == RIGHT_ALT && pressed {
+            state.reconcile_released_keys(key_is_down);
             for key in [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0x5B, 0x5C] {
-                if unsafe { GetAsyncKeyState(key as i32) } < 0 {
+                if key_is_down(key) {
                     already_down.push(key);
                 }
             }
@@ -1074,15 +1101,19 @@ mod platform {
                 key_down(vk_code as u16, keyboard.scanCode as u16,
                     keyboard.flags & KEYEVENTF_EXTENDEDKEY),
             ];
-            // Keep ordering deterministic: own the current physical edge and
+            // Keep ordering deterministic: own the current edge and
             // insert Alt-down + that edge together. Marked events bypass this
-            // hook, including in acceptance mode, so they cannot recurse.
+            // hook so they cannot recurse.
             let inserted = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
             // On a restricted target, never swallow the original key if its
             // replacement was not inserted. Alt-up remains pass-through.
             return inserted == inputs.len() as u32;
         }
         decision.consume
+    }
+
+    fn key_is_down(key: u32) -> bool {
+        (unsafe { GetAsyncKeyState(key as i32) }) < 0
     }
 
     unsafe fn callback_context<'a>() -> Option<&'a CallbackContext> {

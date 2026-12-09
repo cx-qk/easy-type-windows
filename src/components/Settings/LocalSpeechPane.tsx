@@ -1,7 +1,11 @@
 import { useAppStore } from '../../stores/appStore'
 import { LocalModelsPane } from '../LocalModelsPane'
 import { useEffect, useState } from 'react'
-import { listMicrophones, previouslySelectedMicrophone } from '../../lib/microphone'
+import {
+  defaultMicrophoneId,
+  listMicrophones,
+  previouslySelectedMicrophone,
+} from '../../lib/microphone'
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { NativeSelect } from '@/components/ui/native-select'
@@ -12,15 +16,18 @@ export function LocalSpeechPane() {
     update = useAppStore((s) => s.updateConfig)
   const microphone = config.microphone_device ??
     previouslySelectedMicrophone() ?? { id: '', label: '' }
-  const [devices, setDevices] = useState<Awaited<ReturnType<typeof listMicrophones>>>([])
+  const [{ defaultLabel, devices }, setInputs] = useState<
+    Awaited<ReturnType<typeof listMicrophones>>
+  >({ defaultLabel: '', devices: [] })
+  const selectedId = microphone.id === defaultMicrophoneId ? '' : microphone.id
   const pipelineState = useAppStore((s) => s.pipelineState)
   useEffect(() => {
     let active = true
     const media = navigator.mediaDevices
     const refresh = () => {
       void listMicrophones()
-        .then((devices) => {
-          if (active) setDevices(devices)
+        .then((inputs) => {
+          if (active) setInputs(inputs)
         })
         .catch(() => {})
     }
@@ -44,7 +51,7 @@ export function LocalSpeechPane() {
               <NativeSelect
                 id="speech-microphone"
                 aria-label="麦克风"
-                value={microphone.id}
+                value={selectedId}
                 onChange={(event) => {
                   const id = event.target.value
                   const next = {
@@ -55,9 +62,11 @@ export function LocalSpeechPane() {
                 }}
                 className="w-full"
               >
-                <option value="">系统默认麦克风</option>
-                {microphone.id && !devices.some((device) => device.deviceId === microphone.id) ? (
-                  <option value={microphone.id}>{microphone.label || '已选麦克风'}</option>
+                <option value="">
+                  {defaultLabel ? `自动检测（${defaultLabel}）` : '自动检测（系统默认）'}
+                </option>
+                {selectedId && !devices.some((device) => device.deviceId === selectedId) ? (
+                  <option value={selectedId}>{microphone.label || '已选麦克风'}</option>
                 ) : null}
                 {devices.map((device, index) => (
                   <option key={device.deviceId} value={device.deviceId}>

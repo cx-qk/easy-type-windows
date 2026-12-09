@@ -4,32 +4,45 @@ export const microphoneStorageKey = 'dsh.voice-input.microphone'
 
 const microphoneListStorageKey = 'dsh.voice-input.microphone-list'
 type MicrophoneOption = Pick<MediaDeviceInfo, 'deviceId' | 'label'>
+export const defaultMicrophoneId = 'default'
 
-export async function listMicrophones(): Promise<MicrophoneOption[]> {
-  const devices = (await navigator.mediaDevices?.enumerateDevices().catch(() => [])) ?? []
-  const inputs = devices.filter((device) => device.kind === 'audioinput' && device.deviceId)
+export async function readMicrophoneInputs(): Promise<MediaDeviceInfo[]> {
+  const devices = (await navigator.mediaDevices?.enumerateDevices?.().catch(() => [])) ?? []
+  return devices.filter((device) => device.kind === 'audioinput' && device.deviceId)
+}
+
+export async function listMicrophones(): Promise<{
+  defaultLabel: string
+  devices: MicrophoneOption[]
+}> {
+  const inputs = await readMicrophoneInputs()
+  const defaultLabel = inputs.find((device) => device.deviceId === defaultMicrophoneId)?.label ?? ''
   if (inputs.length) {
     const options = inputs
-      .filter((device) => device.deviceId !== 'default')
+      .filter((device) => ![defaultMicrophoneId, 'communications'].includes(device.deviceId))
       .map(({ deviceId, label }) => ({ deviceId, label }))
     try {
       localStorage.setItem(microphoneListStorageKey, JSON.stringify(options))
     } catch {
       // The current choices are still usable if the webview cannot save them.
     }
-    return options
+    return { defaultLabel, devices: options }
   }
 
   // WebView2 can hide device IDs until the first recording after launch.
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(microphoneListStorageKey) ?? 'null')
-    return Array.isArray(saved)
+    const devices = Array.isArray(saved)
       ? saved.filter(
-          (device) => typeof device?.deviceId === 'string' && typeof device.label === 'string',
+          (device) =>
+            typeof device?.deviceId === 'string' &&
+            device.deviceId !== 'communications' &&
+            typeof device.label === 'string',
         )
       : []
+    return { defaultLabel, devices }
   } catch {
-    return []
+    return { defaultLabel, devices: [] }
   }
 }
 

@@ -21,7 +21,12 @@ const mocks = vi.hoisted(() => {
   }> = []
   let listener:
     | ((event: {
-        payload: { id: string; action: 'start' | 'stop' | 'cancel'; maxSeconds?: number }
+        payload: {
+          id: string
+          action: 'start' | 'stop' | 'cancel'
+          maxSeconds?: number
+          pcm?: boolean
+        }
       }) => void)
     | undefined
   const invoke = vi.fn().mockResolvedValue(undefined)
@@ -64,6 +69,10 @@ vi.mock('../../lib/speechAudio', () => ({
   Recording: mocks.Recording,
   audioBase64: (bytes: Uint8Array) => Array.from(bytes).join(','),
 }))
+vi.mock('../../lib/pcmRecording', () => ({
+  PcmRecording: class extends mocks.Recording {},
+  preparePcmContext: vi.fn(),
+}))
 
 function Harness() {
   useSpeechCapture()
@@ -100,6 +109,22 @@ describe('Browser microphone host lifecycle', () => {
     mocks.instances[0].started.resolve()
     await flush()
     expect(mocks.invoke).toHaveBeenCalledWith('speech_capture_ready', { id: 'capture-1' })
+  })
+
+  it('leaves PCM capture readiness to the native audio receiver after the graph opens', async () => {
+    render(<Harness />)
+    await flush()
+    await emit({ id: 'pcm-capture', action: 'start', pcm: true })
+    mocks.instances[0].started.resolve()
+    await flush()
+    act(() => vi.advanceTimersByTime(50))
+    expect(mocks.invoke).toHaveBeenCalledWith('speech_capture_volume', {
+      id: 'pcm-capture',
+      volume: 0.25,
+    })
+    expect(mocks.invoke).not.toHaveBeenCalledWith('speech_capture_ready', expect.anything())
+    await emit({ id: 'pcm-capture', action: 'cancel' })
+    expect(mocks.instances[0].dispose).toHaveBeenCalled()
   })
 
   it('waits for the final encoded recording and passes every byte to the native carrier', async () => {

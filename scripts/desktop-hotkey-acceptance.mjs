@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from '@playwright/test'
 
 // Run with no other Easy Type instance. Uses an owned native editor, a file-backed
-// microphone, and Win32 events through the app's existing synthetic-test opt-in.
+// microphone, and injected Win32 events through the production hotkey hook.
 // Never invokes the hotkey handler or the recording start/stop commands directly.
 const executable = resolve(process.argv[2])
 const output = resolve(process.argv[3] || 'artifacts/desktop-hotkey')
@@ -28,7 +28,6 @@ const child = spawn(executable, [], {
   windowsHide: true,
   env: {
     ...process.env,
-    OPENTYPELESS_ACCEPT_SYNTHETIC_HOTKEY_EVENTS: '1',
     EASY_TYPE_OFFLINE: '1',
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: [
       `--remote-debugging-port=${port}`,
@@ -239,11 +238,11 @@ try {
   )
   await check('Repeated right Alt down is ignored until a fresh press', async () => {
     key('rightalt', 'down')
-    await waitUntil(state, (value) => value === 'recording', 'Start before repeat')
     key('rightalt', 'down')
     await delay(200)
-    assert.equal(await state(), 'recording')
+    assert.equal(await state(), 'idle', 'Toggle mode waits for a complete tap')
     key('rightalt', 'up')
+    await waitUntil(state, (value) => value === 'recording', 'Start after release')
     assert.equal(
       report.nativeKeyEvents.at(-1).altAfter,
       false,

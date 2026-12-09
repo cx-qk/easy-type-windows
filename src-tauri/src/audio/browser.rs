@@ -15,6 +15,17 @@ struct Session {
     next_sample: u32,
     next_sequence: u32,
 }
+
+impl Session {
+    fn mark_recording(&mut self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if *state == CaptureState::Starting {
+            *state = CaptureState::Recording;
+            self.ready.ready(crate::recording_deadline::CaptureReadyAt::now());
+        }
+    }
+}
+
 static READY: AtomicBool = AtomicBool::new(false);
 static SESSIONS: OnceLock<Mutex<HashMap<String, Session>>> = OnceLock::new();
 fn sessions() -> &'static Mutex<HashMap<String, Session>> { SESSIONS.get_or_init(|| Mutex::new(HashMap::new())) }
@@ -55,9 +66,11 @@ pub fn speech_capture_host_ready(window: tauri::WebviewWindow) -> Result<(),Stri
 #[tauri::command]
 pub fn speech_capture_ready(window: tauri::WebviewWindow, id: String) -> Result<(),String> {
     require_host(&window)?;
+    if cfg!(windows) {
+        return Err("Windows microphone readiness requires captured PCM".into());
+    }
     if let Some(session) = sessions().lock().unwrap_or_else(|e|e.into_inner()).get_mut(&id) {
-        *session.state.lock().unwrap_or_else(|e|e.into_inner()) = CaptureState::Recording;
-        session.ready.ready(crate::recording_deadline::CaptureReadyAt::now());
+        session.mark_recording();
     }
     Ok(())
 }
@@ -104,6 +117,9 @@ pub fn speech_capture_pcm(
     }
     let samples = pcm.len() as u32 / 2;
     session.audio.try_send(pcm).map_err(|_| "Microphone PCM queue exceeded its limit".to_owned())?;
+    if sequence == 0 {
+        session.mark_recording();
+    }
     session.next_sample += samples;
     session.next_sequence += 1;
     Ok(())

@@ -62,7 +62,7 @@ try {
 
 离线模型检查时会关闭沙盒网络适配器，完成后恢复网络，再验证原生界面和键盘输入；本地运行时在界面检查阶段继续以 `EASY_TYPE_OFFLINE=1` 拒绝外部 fetch。模拟麦克风文件先复制到沙盒本地临时目录，并为测试创建独立 WebView2 配置目录。
 
-麦克风测试使用固定音频和 Win32 注入按键。快捷键测试开关通过进程环境启用；模拟麦克风和独立 WebView2 配置使用沙盒内仅针对 `easy-type.exe` / `com.easytype.desktop` 的临时 HKLM 策略，结束后删除这些测试值。新版 WebView2 在管理员进程中会忽略环境变量覆盖，详见 [微软说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security#for-an-elevated-host-app-use-appropriate-override-flags)。脚本会核对实际进程参数，确保音频样本已生效。
+麦克风测试使用固定音频，通过 Win32 注入按键验证正式版的快捷键处理。模拟麦克风和独立 WebView2 配置使用沙盒内仅针对 `easy-type.exe` / `com.easytype.desktop` 的临时 HKLM 策略，结束后删除这些测试值。新版 WebView2 在管理员进程中会忽略环境变量覆盖，详见 [微软说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security#for-an-elevated-host-app-use-appropriate-override-flags)。脚本会核对实际进程参数，确保音频样本已生效。
 
 该测试覆盖录音与文字输入链路；物理键盘、真实人声及不同电脑的音频设备需要另行实测。模型在本次沙盒中从校验过的文件导入，识别引擎从 npm 下载；这与在线下载全部模型是不同检查。
 

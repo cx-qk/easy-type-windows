@@ -1,4 +1,5 @@
 import workletUrl from './pcm-worklet.js?url&no-inline'
+import { defaultMicrophoneId, readMicrophoneInputs } from './microphone'
 
 type AudioPacket = {
   type: 'audio'
@@ -12,8 +13,20 @@ type WorkletPacket =
   | { type: 'end'; samples: number }
   | { type: 'error'; message: string }
 
+type InputTarget = { deviceId: string; defaultKey?: string }
+type OpenInput = { stream: MediaStream; track: MediaStreamTrack; deviceId: string }
+type ConnectedInput = OpenInput & { source: MediaStreamAudioSourceNode; defaultKey?: string }
+
+const captureContextOptions: AudioContextOptions & { sinkId: { type: 'none' } } = {
+  sinkId: { type: 'none' },
+}
+
+function releaseStream(stream?: MediaStream) {
+  stream?.getTracks().forEach((track) => track.stop())
+}
+
 export async function preparePcmContext() {
-  const context = new AudioContext()
+  const context = new AudioContext(captureContextOptions)
   try {
     await context.audioWorklet.addModule(workletUrl)
     return context
@@ -24,10 +37,16 @@ export async function preparePcmContext() {
 }
 
 export class PcmRecording {
-  private stream?: MediaStream
+  private startingStream?: MediaStream
+  private input?: ConnectedInput
   private context?: AudioContext
   private node?: AudioWorkletNode
   private readonly lifetime = new AbortController()
+  private stopping = false
+  private nextInput?: InputTarget
+  private switching = false
+  private deviceChange = 0
+  private onError?: (error: Error) => void
   private pending = Promise.resolve()
   private end?: number
   private notifyEnd?: () => void
@@ -35,7 +54,7 @@ export class PcmRecording {
   private disposal?: Promise<unknown>
 
   constructor(
-    private readonly deviceId: string,
+    private deviceId: string,
     private readonly send: (packet: AudioPacket) => Promise<void>,
     private readonly maxSeconds: number,
     private readonly takePreparedContext?: () => Promise<AudioContext> | undefined,
@@ -45,25 +64,36 @@ export class PcmRecording {
     this.lifetime.signal.throwIfAborted()
   }
 
-  private async acquireStream() {
+  private acceptsInput() {
+    return !this.stopping && !this.lifetime.signal.aborted && this.end === undefined
+  }
+
+  private async openInput(deviceId: string): Promise<OpenInput> {
     let stream: MediaStream
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          ...(this.deviceId ? { deviceId: { exact: this.deviceId } } : {}),
+          deviceId: { exact: deviceId },
+          channelCount: 1,
+          sampleSize: 16,
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
         },
         video: false,
       })
     } catch (error) {
       if (error instanceof DOMException) {
+        const missing = ['NotFoundError', 'OverconstrainedError'].includes(error.name)
+        if (
+          this.acceptsInput() &&
+          deviceId !== defaultMicrophoneId &&
+          (missing || ['NotReadableError', 'AbortError'].includes(error.name))
+        ) {
+          return this.openInput(defaultMicrophoneId)
+        }
         const kind =
-          error.name === 'NotAllowedError'
-            ? 'permission'
-            : ['NotFoundError', 'OverconstrainedError'].includes(error.name)
-              ? 'deviceMissing'
-              : ''
+          error.name === 'NotAllowedError' ? 'permission' : missing ? 'deviceMissing' : ''
         if (kind) {
           const mapped = new Error(error.message)
           throw Object.assign(mapped, { kind })
@@ -71,12 +101,106 @@ export class PcmRecording {
       }
       throw error
     }
-    if (this.lifetime.signal.aborted) {
-      stream.getTracks().forEach((track) => track.stop())
+    const track = stream.getAudioTracks()[0]
+    if (!this.acceptsInput() || !track || track.readyState === 'ended') {
+      releaseStream(stream)
       this.abortIfDisposed()
+      throw Object.assign(new Error('No live microphone track'), { kind: 'deviceMissing' })
     }
-    this.stream = stream
-    return stream
+    return { stream, track, deviceId }
+  }
+
+  private connectInput(
+    opened: OpenInput,
+    context: AudioContext,
+    node: AudioWorkletNode,
+    defaultKey?: string,
+  ) {
+    const source = context.createMediaStreamSource(opened.stream)
+    const previous = this.input
+    // Keep the PCM processor and recognition session running across source changes.
+    source.connect(node)
+    this.input = { ...opened, source, defaultKey }
+    previous?.source.disconnect()
+    releaseStream(previous?.stream)
+    opened.track.addEventListener(
+      'ended',
+      () => {
+        if (this.input?.track === opened.track) this.queueInput({ deviceId: defaultMicrophoneId })
+      },
+      { once: true, signal: this.lifetime.signal },
+    )
+  }
+
+  private refreshInputs = async () => {
+    const revision = ++this.deviceChange
+    const inputs = await readMicrophoneInputs()
+    if (revision !== this.deviceChange || !this.acceptsInput() || !inputs.length) return
+    const systemInput = inputs.find(({ deviceId }) => deviceId === defaultMicrophoneId)
+    const deviceId = inputs.some(({ deviceId }) => deviceId === this.deviceId)
+      ? this.deviceId
+      : defaultMicrophoneId
+    this.queueInput({
+      deviceId,
+      defaultKey: systemInput && JSON.stringify([systemInput.groupId, systemInput.label]),
+    })
+  }
+
+  selectMicrophone(deviceId: string) {
+    if (deviceId === this.deviceId) return
+    this.deviceId = deviceId
+    this.queueInput({ deviceId: deviceId || defaultMicrophoneId })
+    void this.refreshInputs()
+  }
+
+  private queueInput(target: InputTarget) {
+    if (!this.input || !this.context || !this.node || !this.acceptsInput()) return
+    this.nextInput = target
+    if (this.switching) return
+    this.switching = true
+    void this.switchInput(this.context, this.node)
+  }
+
+  private takeInput() {
+    const target = this.nextInput!
+    this.nextInput = undefined
+    return target
+  }
+
+  private async switchInput(context: AudioContext, node: AudioWorkletNode) {
+    try {
+      while (this.nextInput && this.input && this.acceptsInput()) {
+        const target = this.takeInput()
+        const current = this.input
+        const sameDefault =
+          !target.defaultKey || !current.defaultKey || target.defaultKey === current.defaultKey
+        if (
+          current.track.readyState === 'live' &&
+          target.deviceId === current.deviceId &&
+          (target.deviceId !== defaultMicrophoneId || sameDefault)
+        ) {
+          current.defaultKey = target.defaultKey ?? current.defaultKey
+          continue
+        }
+        let opened: OpenInput | undefined
+        try {
+          opened = await this.openInput(target.deviceId)
+          const pending = this.nextInput
+          if (!this.acceptsInput() || (pending && pending.deviceId !== target.deviceId)) {
+            releaseStream(opened.stream)
+            continue
+          }
+          this.connectInput(opened, context, node, target.defaultKey)
+        } catch (error) {
+          releaseStream(opened?.stream)
+          if (this.acceptsInput() && !this.nextInput && current.track.readyState === 'ended') {
+            this.onError?.(error instanceof Error ? error : new Error(String(error)))
+          }
+        }
+      }
+    } finally {
+      this.switching = false
+    }
   }
 
   private async acquireContext() {
@@ -86,7 +210,7 @@ export class PcmRecording {
     if (context) {
       this.context = context
     } else {
-      context = new AudioContext()
+      context = new AudioContext(captureContextOptions)
       this.context = context
       await context.audioWorklet.addModule(workletUrl)
     }
@@ -96,10 +220,17 @@ export class PcmRecording {
 
   async start(onError: (error: Error) => void) {
     this.abortIfDisposed()
+    this.onError = onError
+    const initialDevice = this.deviceId
     // Request the device first, but prepare the worklet while it is opening.
     // Avoid loading the module only after microphone access has been granted.
-    const [stream, context] = await Promise.all([
-      this.acquireStream(),
+    const [opened, context] = await Promise.all([
+      this.openInput(initialDevice || defaultMicrophoneId).then((input) => {
+        if (this.lifetime.signal.aborted) releaseStream(input.stream)
+        this.abortIfDisposed()
+        this.startingStream = input.stream
+        return input
+      }),
       this.acquireContext(),
     ]).catch(async (error) => {
       await this.dispose()
@@ -108,8 +239,7 @@ export class PcmRecording {
     this.abortIfDisposed()
     const node = new AudioWorkletNode(context, 'speech-pcm', {
       numberOfInputs: 1,
-      numberOfOutputs: 1,
-      outputChannelCount: [1],
+      numberOfOutputs: 0,
       processorOptions: { maximumSamples: Math.floor(this.maxSeconds * 16000) },
     })
     this.node = node
@@ -131,17 +261,23 @@ export class PcmRecording {
           if (!this.lifetime.signal.aborted) onError(error)
         })
     }
-    const interrupted = () => {
-      if (!this.lifetime.signal.aborted && this.end === undefined) {
-        onError(new Error('Microphone audio was interrupted'))
-      }
-    }
-    node.addEventListener('processorerror', interrupted, { signal: this.lifetime.signal })
-    for (const track of stream.getTracks()) {
-      track.addEventListener('ended', interrupted, { signal: this.lifetime.signal })
-    }
-    context.createMediaStreamSource(stream).connect(node)
-    node.connect(context.destination)
+    node.addEventListener(
+      'processorerror',
+      () => {
+        if (!this.lifetime.signal.aborted && this.end === undefined) {
+          onError(new Error('Microphone audio processor stopped'))
+        }
+      },
+      { signal: this.lifetime.signal },
+    )
+    this.connectInput(opened, context, node)
+    this.startingStream = undefined
+    navigator.mediaDevices.addEventListener?.('devicechange', this.refreshInputs, {
+      signal: this.lifetime.signal,
+    })
+    if (initialDevice !== this.deviceId)
+      this.queueInput({ deviceId: this.deviceId || defaultMicrophoneId })
+    void this.refreshInputs()
     await context.resume()
     this.abortIfDisposed()
   }
@@ -151,6 +287,7 @@ export class PcmRecording {
   }
 
   async stop() {
+    this.stopping = true
     if (this.end === undefined) {
       await new Promise<void>((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error('Microphone tail timed out')), 8000)
@@ -169,9 +306,10 @@ export class PcmRecording {
     if (this.disposal) return this.disposal
     this.lifetime.abort()
     this.notifyEnd?.()
-    this.node?.disconnect()
     this.node?.port.close()
-    this.stream?.getTracks().forEach((track) => track.stop())
+    this.input?.source.disconnect()
+    releaseStream(this.input?.stream)
+    releaseStream(this.startingStream)
     this.disposal = this.context?.close() ?? Promise.resolve()
     return this.disposal
   }
