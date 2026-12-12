@@ -84,7 +84,7 @@ test(
           req.url !== '/v1/chat/completions' ||
           req.headers.authorization !== 'Bearer fixture-key' ||
           model !== 'fixture-model' ||
-          messages.at(-1).content !== '明天开会'
+          !['明天开会', '{"transcript":"明天开会"}', '{"instruction":"精简","selection":"明天开会"}'].includes(messages.at(-1).content)
         ) {
           return res.writeHead(400).end()
         }
@@ -96,7 +96,7 @@ test(
           choices: [
             {
               index: 0,
-              delta: { role: 'assistant', content: '明天开会。' },
+              delta: { role: 'assistant', content: messages.at(-1).content.includes('selection') ? '{"action":"replace","text":"明日开会"}' : messages.at(-1).content.includes('transcript') ? 'Meeting tomorrow.' : '明天开会。' },
               finish_reason: 'stop',
             },
           ],
@@ -122,6 +122,22 @@ test(
         })
         assert.equal(cleaned.status, 200, await cleaned.clone().text())
         assert.deepEqual(await cleaned.json(), { text: '明天开会。' })
+        for (const [input, expected] of [
+          [{text: '明天开会'}, {action: 'answer', text: '明天开会。'}],
+          [{text: '明天开会', target: 'en'}, {action: 'translate', text: 'Meeting tomorrow.'}],
+          [{text: '精简', selection: '明天开会'}, {action: 'replace', text: '明日开会'}],
+        ]) {
+          const response = await fetch(new URL('/dictation/voice', url), {
+            method: 'POST',
+            headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+            body: JSON.stringify({ ...input, connection: {
+              baseUrl: 'http://127.0.0.1:' + fixture.address().port + '/v1',
+              apiKey: 'fixture-key', modelId: 'fixture-model',
+            }}),
+          })
+          assert.equal(response.status, 200, await response.clone().text())
+          assert.deepEqual(await response.json(), expected)
+        }
       } finally {
         fixture.closeAllConnections()
         fixture.close()

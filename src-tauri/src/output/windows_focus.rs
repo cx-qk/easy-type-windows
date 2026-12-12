@@ -6,7 +6,8 @@ use windows::Win32::{
     },
     UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
-        IUIAutomationValuePattern, UIA_EditControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
+        IUIAutomationValuePattern, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_PaneControlTypeId, UIA_TextPatternId,
+        UIA_ValuePatternId,
     },
 };
 
@@ -17,7 +18,7 @@ impl Drop for ComApartment {
     }
 }
 
-fn with_focus<T>(read: impl FnOnce(IUIAutomationElement) -> Option<T>) -> Option<T> {
+fn with_automation<T>(read: impl FnOnce(IUIAutomation) -> Option<T>) -> Option<T> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
         let _apartment = ComApartment;
@@ -27,7 +28,7 @@ fn with_focus<T>(read: impl FnOnce(IUIAutomationElement) -> Option<T>) -> Option
             let _ = settings.SetConnectionTimeout(100);
             let _ = settings.SetTransactionTimeout(150);
         }
-        read(automation.GetFocusedElement().ok()?)
+        read(automation)
     }
 }
 
@@ -56,32 +57,62 @@ unsafe fn runtime_id(element: &IUIAutomationElement) -> Option<Vec<i32>> {
     id
 }
 
-pub(super) fn focused_input_id() -> Option<Vec<i32>> {
-    with_focus(|element| unsafe {
-        if !element.CurrentHasKeyboardFocus().ok()?.as_bool()
-            || !element.CurrentIsEnabled().ok()?.as_bool()
-            || element.CurrentIsPassword().ok()?.as_bool()
-        {
-            return None;
+// Ordinary dictation never binds an editor at recording start. Only reject
+// concrete protected/non-input targets. Custom editors frequently expose no
+// UIA Edit, Value or Text pattern at all.
+pub(super) fn check_output_safety() -> Result<(), String> {
+    with_automation(|automation| unsafe {
+        let mut element = automation.GetFocusedElement().ok()?;
+        for millis in [40, 80, 120] {
+            if element.CurrentControlType().ok()? != UIA_PaneControlTypeId
+                || !element.CurrentClassName().ok()?.to_string().starts_with("Chrome_WidgetWin_") { break; }
+            std::thread::sleep(std::time::Duration::from_millis(millis));
+            element = automation.GetFocusedElement().ok()?;
         }
-        let value = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok();
-        if let Some(value) = &value {
-            if value.CurrentIsReadOnly().ok()?.as_bool() {
-                return None;
-            }
+        if element.CurrentIsPassword().ok()?.as_bool() || !element.CurrentIsEnabled().ok()?.as_bool() {
+            return Some(false);
         }
-        // A keyboard-focused text surface can accept paste without exposing a writable value.
-        if element.CurrentControlType().ok()? != UIA_EditControlTypeId
-            && element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).is_err()
-        {
-            return None;
+        let kind = element.CurrentControlType().ok()?;
+        if kind == UIA_ButtonControlTypeId || kind == UIA_CheckBoxControlTypeId { return Some(false); }
+        if let Ok(value) = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+            if value.CurrentIsReadOnly().ok()?.as_bool() { return Some(false); }
         }
+        Some(true)
+    }).filter(|allowed| *allowed).map(|_| ()).ok_or_else(|| "Protected or unavailable input".into())
+}
+
+pub(super) fn pasted_input(inserted: &str) -> Option<Vec<i32>> {
+    with_automation(|automation| unsafe {
+        let element = automation.GetFocusedElement().ok()?;
+        if element.CurrentIsPassword().ok()?.as_bool() { return None; }
+        let value = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?;
+        let text = value.CurrentValue().ok()?;
+        if text.len() > 8192 || !text.to_string().contains(inserted) { return None; }
         runtime_id(&element)
     })
 }
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct Selection { pub text: String, id: Vec<i32> }
+
+pub(crate) fn selection() -> Option<Selection> {
+    with_automation(|automation| unsafe {
+        let element = automation.GetFocusedElement().ok()?;
+        if element.CurrentIsPassword().ok()?.as_bool() { return None; }
+        let pattern = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok()?;
+        let ranges = pattern.GetSelection().ok()?;
+        if ranges.Length().ok()? != 1 { return None; }
+        let value = ranges.GetElement(0).ok()?.GetText(8001).ok()?;
+        if value.len() > 8000 { return None; }
+        let text = value.to_string();
+        if text.trim().is_empty() { return None; }
+        Some(Selection { text, id: runtime_id(&element)? })
+    })
+}
+
 pub(super) fn input_value(expected_id: &[i32], max_units: usize) -> Option<String> {
-    with_focus(|element| unsafe {
+    with_automation(|automation| unsafe {
+        let element = automation.GetFocusedElement().ok()?;
         if runtime_id(&element)?.as_slice() != expected_id || element.CurrentIsPassword().ok()?.as_bool() {
             return None;
         }

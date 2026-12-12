@@ -23,7 +23,7 @@ fn wait_until_modifiers_released(
 }
 
 #[cfg(target_os = "windows")]
-fn any_modifier_is_down() -> bool {
+pub(super) fn any_modifier_is_down() -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
     };

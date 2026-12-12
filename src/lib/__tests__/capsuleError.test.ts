@@ -71,7 +71,7 @@ describe('capsuleErrorKeyFromPayload', () => {
   it('shows a recovery hint when a Windows dictation could not be fully written', () => {
     expect(capsuleErrorKeyFromPayload({
       code: 'dictation_output_incomplete',
-      details: 'No editable input was focused when dictation started',
+      details: 'No editable input is focused at output',
     })).toBe('dictation_output_incomplete')
   })
 

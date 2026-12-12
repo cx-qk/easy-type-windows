@@ -629,8 +629,8 @@ describe('Settings tab 切换', () => {
     try {
       renderSettings()
 
-      expect(screen.queryByText('settings.askHotkey')).toBeNull()
-      expect(screen.queryByText('settings.translateHotkey')).toBeNull()
+      expect(screen.getByText('settings.askHotkey')).toBeDefined()
+      expect(screen.getByText('settings.translateHotkey')).toBeDefined()
 
       fireEvent.click(screen.getByText('Ctrl+/'))
       fireEvent.click(screen.getByRole('button', { name: 'Right Alt' }))

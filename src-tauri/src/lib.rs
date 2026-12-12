@@ -5,6 +5,8 @@ pub mod audio;
 mod windows_audio_permissions;
 pub mod cloud_request;
 pub mod local_runtime;
+#[cfg(windows)]
+mod recording_feedback;
 
 struct DesktopReady(std::sync::atomic::AtomicBool);
 #[tauri::command]
@@ -1253,6 +1255,10 @@ pub fn run() {
             commands::stt::bench_stt_connection,
             commands::llm::fetch_llm_models,
             commands::history::get_history,
+            commands::history::history_usage,
+            commands::history::history_audio,
+            commands::history::download_recording,
+            commands::history::retry_recording,
             commands::history::delete_history_entry,
             commands::history::clear_history,
             commands::backup::restore_backup_data,

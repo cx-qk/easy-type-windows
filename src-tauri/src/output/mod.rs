@@ -5,7 +5,7 @@ pub mod windows_sendinput;
 #[cfg(windows)]
 pub mod windows_dictation_output;
 #[cfg(windows)]
-mod windows_focus;
+pub(crate) mod windows_focus;
 #[cfg(windows)]
 mod windows_clipboard_transaction;
 #[cfg(windows)]

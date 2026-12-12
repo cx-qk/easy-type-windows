@@ -38,9 +38,19 @@ export function DictationPolishPane() {
               />
               <div>
                 <FieldLabel htmlFor="dictation-dictionary">智能词典</FieldLabel>
-                <FieldDescription>识别术语，从听写后的纠正中学词。</FieldDescription>
+                <FieldDescription>按词典识别专有名词和常用术语。</FieldDescription>
               </div>
             </Field>
+            {config.dictation_conversion_enabled && (
+              <Field orientation="horizontal">
+                <Checkbox id="dictation-learning" checked={config.dictation_learning_enabled}
+                  onCheckedChange={(checked) => update({dictation_learning_enabled: checked === true})} />
+                <div>
+                  <FieldLabel htmlFor="dictation-learning">自动学习改词</FieldLabel>
+                  <FieldDescription>把听写后手动纠正的短片段交给模型识别，保存可复用的纠正规则。</FieldDescription>
+                </div>
+              </Field>
+            )}
           </FieldGroup>
         </CardContent>
       </Card>

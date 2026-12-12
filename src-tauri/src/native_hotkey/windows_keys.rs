@@ -41,6 +41,7 @@ impl WindowsKeys {
     }
 
     fn emit(&self, active: &Active, pressed: bool, cancel: bool, result: &mut Decision) {
+        if !pressed { active.gesture.released.store(true, Ordering::SeqCst); }
         for binding in &self.bindings {
             if binding.trigger == active.trigger {
                 result.events.push(NativeHotkeyEvent {
@@ -69,7 +70,7 @@ impl WindowsKeys {
 
     fn exact_combo(&self) -> Option<(NativeHotkeyTrigger, u32)> {
         if self.pressed.len() != 2 || !self.pressed.contains(&RIGHT_ALT) { return None; }
-        [(NativeHotkeyTrigger::RightAltSpace, SPACE), (NativeHotkeyTrigger::RightAltLeftShift, LEFT_SHIFT)]
+        [(NativeHotkeyTrigger::RightAltSpace, SPACE), (NativeHotkeyTrigger::RightAltLeftShift, LEFT_SHIFT), (NativeHotkeyTrigger::RightAltRightShift, 0xA1)]
             .into_iter().find(|(trigger, key)| self.matches(*trigger) && self.pressed.contains(key))
     }
 
@@ -102,6 +103,15 @@ impl WindowsKeys {
                     || (key == RIGHT_ALT && self.alt_suppressed && !self.alt_replayed);
                 return result;
             }
+            if key == 0x56 && self.pressed.len() == 3 && self.pressed.contains(&0xA2) && self.pressed.contains(&0xA1) {
+                self.consumed.insert(key);
+                result.consume = true;
+                result.events.push(NativeHotkeyEvent {
+                    role: crate::hotkey::HotkeyRole::PasteLast, index: 0, state: ShortcutState::Pressed,
+                    cancel: false, gesture: None,
+                });
+                return result;
+            }
             if key == RIGHT_ALT {
                 self.alt_suppressed = false;
                 self.alt_replayed = false;
@@ -114,18 +124,22 @@ impl WindowsKeys {
                 if let Some((trigger, _)) = self.exact_combo() {
                     self.candidate = true;
                     self.activate(trigger, &mut result);
-                } else if self.candidate && self.matches(NativeHotkeyTrigger::RightAlt)
-                    && !self.bindings.iter().any(|binding| binding.trigger.combo_key().is_some()) {
+                } else if self.candidate && self.matches(NativeHotkeyTrigger::RightAlt) {
                     self.activate(NativeHotkeyTrigger::RightAlt, &mut result);
                 }
                 self.alt_suppressed = self.candidate;
                 result.consume = self.alt_suppressed;
             } else if self.pressed.contains(&RIGHT_ALT) {
-                if self.candidate && self.active.is_none() {
+                if self.candidate {
                     if let Some((trigger, combo_key)) = self.exact_combo() {
                         self.consumed.insert(combo_key);
                         result.consume = true;
-                        self.activate(trigger, &mut result);
+                        // Upgrade the running capture in place so the first syllable survives.
+                        if let Some(mut active) = self.active.take() {
+                            active.trigger = trigger;
+                            self.emit(&active, true, false, &mut result);
+                            self.active = Some(active);
+                        } else { self.activate(trigger, &mut result); }
                     } else { self.relay_ordinary_key(&mut result); }
                 } else { self.relay_ordinary_key(&mut result); }
             }
@@ -169,6 +183,18 @@ mod tests {
             role: crate::hotkey::HotkeyRole::Dictation, index, trigger: *trigger,
         }).collect())
     }
+    #[test]
+    fn paste_last_uses_only_left_control_and_right_shift() {
+        for shift in [0xA0, 0xA1] {
+            let mut keys = keys(&[NativeHotkeyTrigger::RightAlt]);
+            keys.edge(0xA2, true, &[]);
+            keys.edge(shift, true, &[]);
+            let result = keys.edge(0x56, true, &[]);
+            assert_eq!(result.consume, shift == 0xA1);
+            assert_eq!(keys.edge(0x56, false, &[]).consume, shift == 0xA1);
+        }
+    }
+
     #[test]
     fn bare_alt_is_owned_in_pairs_without_repeat_actions_or_menu_activation() {
         let mut keys = keys(&[NativeHotkeyTrigger::RightAlt]);
@@ -221,7 +247,7 @@ mod tests {
         assert!(gesture.cancelled.load(Ordering::SeqCst));
         let next = keys.edge(RIGHT_ALT, true, &[]);
         assert!(next.consume);
-        assert_eq!(keys.edge(RIGHT_ALT, false, &[]).events.len(), 2);
+        assert_eq!(keys.edge(RIGHT_ALT, false, &[]).events.len(), 1);
     }
     #[test]
     fn alt_then_wrong_key_cancels_pending_start_and_replays_the_complete_chord() {
@@ -239,8 +265,9 @@ mod tests {
     #[test]
     fn only_the_configured_combo_key_is_consumed_even_if_alt_releases_first() {
         let mut keys = keys(&[NativeHotkeyTrigger::RightAlt, NativeHotkeyTrigger::RightAltSpace]);
-        assert!(keys.edge(RIGHT_ALT, true, &[]).events.is_empty());
+        let base = keys.edge(RIGHT_ALT, true, &[]);
         let space = keys.edge(SPACE, true, &[]);
+        assert!(Arc::ptr_eq(base.events[0].gesture.as_ref().unwrap(), space.events[0].gesture.as_ref().unwrap()));
         assert!(space.consume); assert_eq!(space.events.len(), 1);
         let up = keys.edge(RIGHT_ALT, false, &[]);
         assert!(up.consume); assert_eq!(up.events.len(), 1);

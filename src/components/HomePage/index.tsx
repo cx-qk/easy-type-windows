@@ -66,10 +66,9 @@ export function HomePage() {
           开口说话，直接输入
         </h2>
         <p className="mt-2.5 max-w-[44ch] text-sm leading-6 text-muted-foreground">
-          Easy Type 在本机识别语音，把文字填进你正在使用的应用。
+          可以先说话，再点进输入框。识别完成后，文字会写到光标所在的位置。
         </p>
         <div className="mt-5 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-border pt-4 text-sm leading-6">
-          <span>点进任意输入框</span>
           <kbd className="rounded-md border border-border bg-card px-2 py-0.5 text-xs font-semibold text-foreground">
             {config.hotkey === 'RightAlt' ? '右 Alt' : config.hotkey}
           </kbd>
@@ -116,12 +115,14 @@ export function HomePage() {
             variant={recording ? 'destructive' : 'default'}
             disabled={!idle && !recording}
             onMouseDown={(event) => {
-              if (recording && practicing.current) event.preventDefault()
+              if (recording) event.preventDefault()
             }}
-            onClick={() =>
+            onClick={(event) =>
               action(async () => {
                 if (recording) {
-                  if (practicing.current) practiceInput.current?.focus()
+                  if (practicing.current && document.activeElement === event.currentTarget) {
+                    practiceInput.current?.focus()
+                  }
                   practicing.current = false
                   await stopRecording()
                 } else {
@@ -166,7 +167,7 @@ export function HomePage() {
           <CardContent>
             {incompleteOutput && (
               <p className="text-[12px] text-text-secondary mt-2">
-                未能完整写入原输入框，可复制下方文字。
+                未能完整写入当前输入框，可复制下方文字。
               </p>
             )}
             <p className="whitespace-pre-wrap text-[13px] mt-3 leading-6">{result}</p>

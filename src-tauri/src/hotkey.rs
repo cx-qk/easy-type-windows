@@ -299,6 +299,7 @@ pub enum HotkeyRole {
     EditSelection,
     SwitchScene,
     OpenApp,
+    PasteLast,
 }
 
 impl HotkeyRole {
@@ -310,6 +311,7 @@ impl HotkeyRole {
             Self::EditSelection => "editSelection",
             Self::SwitchScene => "switchScene",
             Self::OpenApp => "openApp",
+            Self::PasteLast => "pasteLast",
         }
     }
 }
@@ -470,6 +472,7 @@ pub fn native_trigger_supported_on_platform(trigger: NativeHotkeyTrigger, platfo
             trigger,
             NativeHotkeyTrigger::RightAlt
                 | NativeHotkeyTrigger::RightAltSpace
+                | NativeHotkeyTrigger::RightAltRightShift
                 | NativeHotkeyTrigger::RightAltLeftShift
         ),
         _ => false,
@@ -508,6 +511,7 @@ pub fn native_trigger_from_binding(
             "rightalt" | "right_alt" | "right-alt" | "altright" | "alt_right" | "alt-right",
             "leftshift" | "left_shift" | "left-shift",
         ) => Some(NativeHotkeyTrigger::RightAltLeftShift),
+        ("rightalt", "rightshift") => Some(NativeHotkeyTrigger::RightAltRightShift),
         _ => None,
     }
 }
@@ -523,10 +527,6 @@ pub(crate) fn product_hotkey_registration_plan(
 ) -> Result<HotkeyRegistrationPlan, HotkeyPairError> {
     if cfg!(windows) {
         let mut dictation = config.clone();
-        dictation.ask = None;
-        dictation.ask_bindings.clear();
-        dictation.translate = None;
-        dictation.translate_bindings.clear();
         dictation.edit_selection = None;
         dictation.switch_scene = None;
         return hotkey_registration_plan_from_config_for_platform(&dictation, "windows");
@@ -990,6 +990,20 @@ pub fn handle_hotkey_role_event(
 }
 
 pub fn handle_native_hotkey_event(handle: tauri::AppHandle, event: NativeHotkeyEvent) {
+    #[cfg(windows)]
+    if event.role == HotkeyRole::PasteLast {
+        tauri::async_runtime::spawn(async move {
+            let pipeline = handle.state::<pipeline::PipelineHandle>();
+            if pipeline.current_state() != pipeline::PipelineState::Idle { return; }
+            let owner = handle.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|w| w.0 as usize);
+            let Some(text) = pipeline.last_dictation() else { return; };
+            let guard = handle.clone();
+            if crate::output::windows_dictation_output::paste(owner, text, false, None,
+                move || guard.state::<pipeline::PipelineHandle>().current_state() == pipeline::PipelineState::Idle
+            ).await.is_err() { let _ = handle.emit("recording:hint", "请先选择输入框"); }
+        });
+        return;
+    }
     if event.cancel {
         if event.gesture.as_ref().is_some_and(|gesture| gesture.action_taken.load(Ordering::SeqCst)) {
             handle.state::<pipeline::PipelineHandle>().abort();
@@ -1005,6 +1019,43 @@ fn handle_hotkey_role_event_guarded(
     event_state: ShortcutState,
     gesture: Option<Arc<NativeHotkeyGesture>>,
 ) {
+    #[cfg(windows)]
+    if matches!(role, HotkeyRole::Ask | HotkeyRole::TranslateSelection | HotkeyRole::Dictation) {
+        let native = gesture.is_some();
+        let gesture = gesture.unwrap_or_default();
+        let toggle = *handle.state::<HotkeyModeCache>().0.lock().unwrap_or_else(|e| e.into_inner()) == "toggle";
+        let pipeline = handle.state::<pipeline::PipelineHandle>();
+        let mode = match role {
+            HotkeyRole::Ask => crate::voice_intent::VoiceMode::Ask,
+            HotkeyRole::TranslateSelection => crate::voice_intent::VoiceMode::Translate,
+            _ => crate::voice_intent::VoiceMode::Dictate,
+        };
+        if event_state == ShortcutState::Pressed {
+            gesture.mode.store(mode as u8, Ordering::SeqCst);
+            if gesture.action_taken.load(Ordering::SeqCst) {
+                pipeline.promote_voice_mode(mode);
+                return;
+            }
+        }
+        let action = recording_shortcut_action(
+            if toggle { "toggle" } else { "hold" }, event_state, pipeline.current_state(),
+            pipeline::PipelineStartOptions { force_translate: mode == crate::voice_intent::VoiceMode::Translate },
+        );
+        if native && toggle && matches!(action, RecordingShortcutAction::Start { .. }) && role == HotkeyRole::Dictation {
+            let timer = gesture.clone();
+            let app = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                if !timer.released.load(Ordering::SeqCst) && !timer.cancelled.load(Ordering::SeqCst)
+                    && timer.mode.load(Ordering::SeqCst) == crate::voice_intent::VoiceMode::Dictate as u8
+                    && app.state::<pipeline::PipelineHandle>().cancel_held_tap(&timer) {
+                    let _ = app.emit("recording:hint", "请轻按右 Alt 开始听写");
+                }
+            });
+        }
+        handle_recording_shortcut(handle, action, Some(gesture));
+        return;
+    }
     match role {
         HotkeyRole::Ask => {
             let ask_state = handle.state::<commands::ask::AskDictationState>();
@@ -1061,14 +1112,6 @@ fn handle_hotkey_role_event_guarded(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            let event_state = if cfg!(windows) && gesture.is_some() && hotkey_mode == "toggle" {
-                // A native tap is only complete on release. Let the OS finish
-                // the Alt gesture before starting or sending Unicode input.
-                if event_state == ShortcutState::Pressed { return; }
-                ShortcutState::Pressed
-            } else {
-                event_state
-            };
             let pipeline_state = handle.state::<pipeline::PipelineHandle>().current_state();
             let action = recording_shortcut_action(
                 &hotkey_mode,
@@ -1481,11 +1524,11 @@ mod tests {
         {
             assert!(plan.native.iter().any(|entry| entry.role == HotkeyRole::Dictation && entry.trigger == crate::native_hotkey::NativeHotkeyTrigger::RightAlt));
             assert!(plan
-                .global
+                .native
                 .iter()
                 .any(|entry| entry.role == HotkeyRole::Ask));
             assert!(plan
-                .global
+                .native
                 .iter()
                 .any(|entry| entry.role == HotkeyRole::TranslateSelection));
             assert!(!plan.global.iter().any(|entry| entry.role == HotkeyRole::Dictation));

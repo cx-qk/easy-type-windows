@@ -14,8 +14,11 @@ import { toast } from '../toast-service'
 import { AppContextMeta } from './AppContextMeta'
 import { CreateCorrectionDialog } from './CreateCorrectionDialog'
 
+import { RecordingTools, useUsage, UsageSummary } from './RecordingTools'
+
 export function History() {
   const history = useAppStore((s) => s.history)
+  const usage = useUsage(history)
   const setHistory = useAppStore((s) => s.setHistory)
   const setCorrectionRules = useAppStore((s) => s.setCorrectionRules)
   const { t } = useTranslation()
@@ -146,6 +149,7 @@ export function History() {
       {/* Header */}
       <div className="border-b border-border bg-card px-5 py-4">
         <h2 className="text-lg font-semibold tracking-tight">{t('history.title')}</h2>
+        {usage && <UsageSummary usage={usage} />}
       </div>
 
       {/* Search — jelly focus */}
@@ -192,8 +196,9 @@ export function History() {
                     >
                       <div className="flex-1 min-w-0">
                         <p className="text-[13px] text-text-primary leading-relaxed">
-                          {entry.polished_text}
+                          {entry.polished_text || entry.raw_text || '未识别到文字'}
                         </p>
+                        {usage?.clips.includes(entry.id) && <RecordingTools id={entry.id} />}
                         <AppContextMeta
                           iconKey={entry.context_icon_key}
                           family={entry.context_family}

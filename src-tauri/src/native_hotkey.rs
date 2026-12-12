@@ -12,6 +12,7 @@ pub enum NativeHotkeyTrigger {
     RightAlt,
     RightAltSpace,
     RightAltLeftShift,
+    RightAltRightShift,
 }
 
 impl NativeHotkeyTrigger {
@@ -22,6 +23,7 @@ impl NativeHotkeyTrigger {
             Self::FnLeftShift => "Fn+LeftShift",
             Self::RightAlt => "RightAlt",
             Self::RightAltSpace => "RightAlt+Space",
+            Self::RightAltRightShift => "RightAlt+RightShift",
             Self::RightAltLeftShift => "RightAlt+LeftShift",
         }
     }
@@ -30,7 +32,7 @@ impl NativeHotkeyTrigger {
     fn base(self) -> NativeHotkeyTrigger {
         match self {
             Self::Fn | Self::FnSpace | Self::FnLeftShift => Self::Fn,
-            Self::RightAlt | Self::RightAltSpace | Self::RightAltLeftShift => Self::RightAlt,
+            Self::RightAlt | Self::RightAltSpace | Self::RightAltLeftShift | Self::RightAltRightShift => Self::RightAlt,
         }
     }
 
@@ -38,7 +40,7 @@ impl NativeHotkeyTrigger {
     fn combo_key(self) -> Option<NativeComboKey> {
         match self {
             Self::FnSpace | Self::RightAltSpace => Some(NativeComboKey::Space),
-            Self::FnLeftShift | Self::RightAltLeftShift => Some(NativeComboKey::LeftShift),
+            Self::FnLeftShift | Self::RightAltLeftShift | Self::RightAltRightShift => Some(NativeComboKey::LeftShift),
             Self::Fn | Self::RightAlt => None,
         }
     }
@@ -71,6 +73,8 @@ pub struct NativeHotkeyBinding {
 
 #[derive(Debug, Default)]
 pub struct NativeHotkeyGesture {
+    pub released: AtomicBool,
+    pub mode: std::sync::atomic::AtomicU8,
     pub cancelled: AtomicBool,
     pub action_taken: AtomicBool,
 }
@@ -754,7 +758,7 @@ mod platform {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, KillTimer, PeekMessageW,
         PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage,
-        UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
+        UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG,
         PM_NOREMOVE, WH_KEYBOARD_LL, WM_QUIT, WM_TIMER,
     };
 
@@ -1048,8 +1052,7 @@ mod platform {
             if dispatch_keyboard_event(&keyboard, wparam) {
                 return 1;
             }
-            if keyboard.flags & LLKHF_INJECTED == 0
-                && matches!(wparam, WM_KEYDOWN | WM_SYSKEYDOWN)
+            if matches!(wparam, WM_KEYDOWN | WM_SYSKEYDOWN)
                 && matches!(keyboard.vkCode, 0x08 | 0x20 | 0x2E | 0x30..=0x5A | 0x60..=0x6F | 0xBA..=0xE2)
             {
                 let shortcut = [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]

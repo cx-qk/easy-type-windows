@@ -2,9 +2,12 @@ import React from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
+import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { useAppStore } from '../../../stores/appStore'
 import { setActiveTranslationTarget, stopAskFlow } from '../../../lib/tauri'
 import { Capsule } from '../index'
+
+vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText: vi.fn() }))
 
 vi.mock('framer-motion', () => {
   const components = new Map<string, React.ComponentType<React.HTMLAttributes<HTMLElement>>>()
@@ -79,6 +82,27 @@ describe('Capsule flow states', () => {
       activeVoiceMode: null,
       partialTranscript: '',
     })
+  })
+
+  it('offers the final text for explicit copy when the current input cannot receive it', async () => {
+    useAppStore.setState({
+      pipelineError: 'capsule.errors.dictation_output_incomplete',
+      lastInsertResult: {
+        status: 'failed', strategyUsed: 'clipboardPaste', charsInserted: 0, charsCopied: 0,
+        warningCode: null, message: null,
+      },
+      polishedText: 'Final text',
+      finalTranscript: 'Raw text',
+    })
+    vi.mocked(writeText).mockRejectedValueOnce(new Error('busy')).mockResolvedValueOnce(undefined)
+    render(<Capsule />)
+    expect(writeText).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'capsule.copyResult' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'common.retry' }))
+    expect(await screen.findByText('history.copied')).toBeInTheDocument()
+    expect(writeText).toHaveBeenLastCalledWith('Final text')
+    fireEvent.click(screen.getByRole('button', { name: 'common.close' }))
+    expect(useAppStore.getState().pipelineError).toBeNull()
   })
 
   it('keeps the same capture controls when preparation finishes quickly', () => {

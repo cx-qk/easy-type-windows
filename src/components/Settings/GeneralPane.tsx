@@ -1,3 +1,4 @@
+import { TARGET_LANGUAGES } from '../../lib/constants'
 import { Button } from '@/components/ui/button'
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -103,8 +104,8 @@ export function GeneralPane() {
     : isWindowsPlatform()
       ? [{ value: 'RightAlt', label: 'Right Alt' }]
       : []
-  const askSpecialOptions = isMac ? [{ value: 'Fn+Space', label: 'Fn + Space' }] : []
-  const translateSpecialOptions = isMac ? [{ value: 'Fn+LeftShift', label: 'Fn + Left Shift' }] : []
+  const askSpecialOptions = isMac ? [{ value: 'Fn+Space', label: 'Fn + Space' }] : isWindowsPlatform() ? [{ value: 'RightAlt+Space', label: 'Right Alt + Space' }] : []
+  const translateSpecialOptions = isMac ? [{ value: 'Fn+LeftShift', label: 'Fn + Left Shift' }] : isWindowsPlatform() ? [{ value: 'RightAlt+RightShift', label: 'Right Alt + Right Shift' }] : []
   const dictationBindings = config.hotkeys.dictationBindings?.length
     ? config.hotkeys.dictationBindings
     : [config.hotkeys.dictation]
@@ -116,11 +117,9 @@ export function GeneralPane() {
     config.hotkeys.switchScene,
     config.hotkeys.openApp,
   ].filter((binding): binding is ShortcutBinding => Boolean(binding))
-  const dictationOnly = platformCapabilities?.os === 'windows'
+  const windows = platformCapabilities?.os === 'windows'
   const otherBindingsFor = (role: 'dictation' | 'ask' | 'translate') =>
-    dictationOnly
-      ? []
-      : [
+    [
           ...(role === 'dictation' ? [] : dictationBindings),
           ...(role === 'ask' ? [] : askBindings),
           ...(role === 'translate' ? [] : translateBindings),
@@ -158,7 +157,7 @@ export function GeneralPane() {
             specialOptions={dictationSpecialOptions}
             onChange={(bindings) => updateCoreBindings('dictation', bindings)}
           />
-          {!dictationOnly && (
+          { (
             <ShortcutBindingList
               role="ask"
               label={t('settings.askHotkey')}
@@ -181,7 +180,7 @@ export function GeneralPane() {
               }
             />
           )}
-          {!dictationOnly && (
+          { (
             <ShortcutBindingList
               role="translate"
               label={t('settings.translateHotkey')}
@@ -210,6 +209,25 @@ export function GeneralPane() {
         )}
       </Section>
 
+      {windows && (
+        <Section title="录音与语音指令">
+          <div className="space-y-4">
+            <Toggle checked={config.recording_sounds} onChange={(recording_sounds) => updateConfig({ recording_sounds })} label="开始和结束录音时播放提示音" />
+            <Toggle checked={config.mute_background} onChange={(mute_background) => updateConfig({ mute_background })} label="录音时暂时静音其他正在播放的应用" />
+            <label className="flex items-center justify-between gap-3 text-sm">
+              语音翻译目标语言
+              <select className="rounded-md border bg-background px-3 py-1.5" value={config.translation.active_target}
+                onChange={(event) => updateConfig({translation: { active_target: event.target.value, targets: [...new Set([event.target.value, ...config.translation.targets])].slice(0, 5) }})}>
+                {TARGET_LANGUAGES.map(({value, label}) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
+            <p className="text-xs leading-relaxed text-muted-foreground">左 Ctrl + 右 Shift + V 粘贴本次启动后的上一次听写结果。语音提问和翻译使用「AI 润色」中配置的模型。提问时如有选中文字，会一并发给模型。说“把选中内容改得更简洁”可直接改写选区。</p>
+            <Toggle checked={config.history_enabled && config.retain_audio} onChange={(retain_audio) => updateConfig({ retain_audio, ...(retain_audio && { history_enabled: true }) })} label="随历史记录在本机保存录音" />
+            <p className="text-xs leading-relaxed text-muted-foreground">开启后可回放、下载和重新识别新录音。每分钟约 1.9 MB，删除历史会一并删除对应录音。关闭后已有录音仍保留。</p>
+          </div>
+        </Section>
+      )}
+
       <Section title={t('settings.dictationMode')}>
         <SegmentedControl
           options={[
@@ -221,7 +239,7 @@ export function GeneralPane() {
         />
       </Section>
 
-      {!dictationOnly && (
+      {!windows && (
         <Section title={t('settings.outputMode')}>
           <SegmentedControl
             options={[

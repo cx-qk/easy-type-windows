@@ -350,6 +350,10 @@ pub struct AppConfig {
     pub llm_base_url: String,
     pub polish_enabled: bool,
     pub dictation_conversion_enabled: bool,
+    pub recording_sounds: bool,
+    pub mute_background: bool,
+    pub retain_audio: bool,
+    pub windows_voice_shortcuts: bool,
     #[serde(default)]
     pub microphone_device: Option<MicrophoneDevice>,
     #[serde(default)]
@@ -419,6 +423,10 @@ impl Default for AppConfig {
             polish_enabled: false,
             dictation_conversion_enabled: false,
             microphone_device: None,
+            recording_sounds: cfg!(windows),
+            mute_background: cfg!(windows),
+            retain_audio: false,
+            windows_voice_shortcuts: true,
             dictation_cleanup_enabled: false,
             dictation_cleanup_base_url: String::new(),
             dictation_cleanup_model: String::new(),
@@ -517,38 +525,9 @@ impl AppConfig {
     }
 
     fn normalize_hotkey_settings(&mut self) {
-        self.migrate_platform_typed_hotkeys();
         self.hotkeys.dictation_mode =
             normalize_hotkey_mode(&self.hotkeys.dictation_mode).to_string();
         self.sync_legacy_hotkey_fields_from_typed();
-    }
-
-    fn migrate_platform_typed_hotkeys(&mut self) {
-        #[cfg(target_os = "windows")]
-        {
-            if self
-                .hotkeys
-                .ask
-                .as_ref()
-                .and_then(ShortcutBinding::to_hotkey_string)
-                .as_deref()
-                == Some("RightAlt+Space")
-            {
-                self.hotkeys.ask = ShortcutBinding::from_hotkey("Ctrl+.");
-                self.hotkeys.ask_bindings = self.hotkeys.ask.clone().into_iter().collect();
-            }
-            if self
-                .hotkeys
-                .translate
-                .as_ref()
-                .and_then(ShortcutBinding::to_hotkey_string)
-                .as_deref()
-                == Some("RightAlt+LeftShift")
-            {
-                self.hotkeys.translate = None;
-                self.hotkeys.translate_bindings.clear();
-            }
-        }
     }
 
     fn sync_legacy_hotkey_fields_from_typed(&mut self) {
@@ -682,6 +661,7 @@ impl AppConfig {
                 );
             }
         }
+        let migrate_voice_keys = cfg!(windows) && value.get("windows_voice_shortcuts").is_none();
         let has_capsule_auto_hide = value
             .as_object()
             .is_some_and(|object| object.contains_key("capsule_auto_hide"));
@@ -734,6 +714,18 @@ impl AppConfig {
         } else {
             config.sync_legacy_hotkey_fields_from_typed();
         }
+        if migrate_voice_keys && config.hotkeys.dictation.to_hotkey_string().as_deref() == Some("RightAlt") {
+            let keys = &mut config.hotkeys;
+            for (primary, bindings, old, new) in [
+                (&mut keys.ask, &mut keys.ask_bindings, "Ctrl+.", default_ask_hotkey()),
+                (&mut keys.translate, &mut keys.translate_bindings, "Ctrl+Shift+/", "RightAlt+RightShift"),
+            ] {
+                if bindings.len() <= 1 && *primary == ShortcutBinding::from_hotkey(old) {
+                    *primary = ShortcutBinding::from_hotkey(new);
+                    *bindings = primary.clone().into_iter().collect();
+                }
+            }
+        }
         config.normalize_values();
         Ok(config)
     }
@@ -769,7 +761,7 @@ fn default_ask_hotkey() -> &'static str {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        "Ctrl+."
+        if cfg!(windows) { "RightAlt+Space" } else { "Ctrl+." }
     }
 }
 
@@ -780,7 +772,7 @@ fn default_translate_hotkey() -> Option<&'static str> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Some("Ctrl+Shift+/")
+        Some(if cfg!(windows) { "RightAlt+RightShift" } else { "Ctrl+Shift+/" })
     }
 }
 
@@ -871,6 +863,7 @@ fn normalize_hotkey_primary(value: &str) -> Option<String> {
         "leftshift" | "left_shift" | "left-shift" | "shiftleft" | "shift_left" | "shift-left" => {
             "LeftShift".to_string()
         }
+        "rightshift" | "shiftright" => "RightShift".to_string(),
         "pageup" => "PageUp".to_string(),
         "pagedown" => "PageDown".to_string(),
         "arrowup" | "up" => "Up".to_string(),
@@ -1343,6 +1336,17 @@ impl Default for HistoryRetentionPolicy {
     }
 }
 
+fn spoken_units(text: &str) -> u64 {
+    let mut words = 0;
+    let mut in_word = false;
+    for c in text.chars() {
+        let single = matches!(c as u32, 0x3400..=0x9fff | 0x3040..=0x30ff | 0xac00..=0xd7af | 0x20000..=0x323af);
+        if single || (c.is_alphanumeric() && !in_word) { words += 1; }
+        in_word = !single && c.is_alphanumeric();
+    }
+    words
+}
+
 pub struct HistoryStore {
     conn: Mutex<Connection>,
 }
@@ -1393,9 +1397,33 @@ impl HistoryStore {
         entry: HistoryEntry,
         policy: &HistoryRetentionPolicy,
     ) -> Result<()> {
-        if !policy.enabled {
-            return Ok(());
+        self.add_with_audio(entry, policy, None).await
+    }
+
+    pub(crate) fn recording(&self, id: i64) -> Result<Vec<u8>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(conn.query_row("SELECT pcm FROM history WHERE id=?1 AND pcm IS NOT NULL", [id], |row| row.get(0))?)
+    }
+
+    pub(crate) fn usage(&self) -> Result<serde_json::Value> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare("SELECT id, raw_text, duration_ms, pcm IS NOT NULL FROM history")?;
+        let mut rows = stmt.query([])?;
+        let (mut words, mut duration, mut clips) = (0_u64, 0_i64, Vec::new());
+        while let Some(row) = rows.next()? {
+            if row.get::<_, bool>(3)? { clips.push(row.get::<_, i64>(0)?); }
+            let raw = row.get::<_, String>(1)?;
+            let ms = row.get::<_, Option<i64>>(2)?.unwrap_or_default();
+            if raw.is_empty() || ms <= 0 { continue; }
+            duration += ms;
+            words += spoken_units(&raw);
         }
+        Ok(serde_json::json!({ "clips": clips, "duration": duration, "words": words }))
+    }
+
+    pub async fn add_with_audio(&self, entry: HistoryEntry, policy: &HistoryRetentionPolicy,
+        pcm: Option<Vec<u8>>) -> Result<()> {
+        if !policy.enabled { return Ok(()); }
 
         let now_iso = entry.created_at.clone();
         {
@@ -1421,9 +1449,9 @@ impl HistoryStore {
                     active_scene_prompt_chars,
                     active_scene_prompt_truncated,
                     output_status,
-                    output_error
+                    output_error, pcm
                 )
-             VALUES (?1, '', '', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+             VALUES (?1, '', '', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                 rusqlite::params![
                     entry.created_at,
                     entry.context_profile_id,
@@ -1442,7 +1470,7 @@ impl HistoryStore {
                     entry.active_scene_prompt_chars,
                     entry.active_scene_prompt_truncated,
                     entry.output_status,
-                    entry.output_error,
+                    entry.output_error, pcm,
                 ],
             )?;
         }
@@ -1724,6 +1752,7 @@ fn ensure_history_optional_columns(conn: &Connection) -> Result<()> {
         .collect::<std::result::Result<std::collections::HashSet<_>, _>>()?;
 
     for (name, ddl) in [
+        ("pcm", "ALTER TABLE history ADD COLUMN pcm BLOB"),
         ("active_scene_id", "ALTER TABLE history ADD COLUMN active_scene_id TEXT"),
         (
             "active_scene_source",
@@ -3159,14 +3188,14 @@ mod tests {
         assert!(config.hotkeys.dictation.modifiers.is_empty());
         assert_eq!(config.hotkey_mode, "toggle");
         assert_eq!(config.hotkeys.dictation_mode, "toggle");
-        assert_eq!(config.ask_hotkey, "Ctrl+.");
+        assert_eq!(config.ask_hotkey, "RightAlt+Space");
         assert_eq!(
             config
                 .hotkeys
                 .ask
                 .as_ref()
                 .and_then(ShortcutBinding::to_hotkey_string),
-            Some("Ctrl+.".to_string())
+            Some("RightAlt+Space".to_string())
         );
         assert_eq!(
             config
@@ -3174,7 +3203,7 @@ mod tests {
                 .translate
                 .as_ref()
                 .and_then(ShortcutBinding::to_hotkey_string),
-            Some("Ctrl+Shift+/".to_string())
+            Some("RightAlt+RightShift".to_string())
         );
     }
 
@@ -3319,8 +3348,43 @@ mod tests {
             let config = AppConfig::from_stored_value(value).unwrap();
 
             #[cfg(not(target_os = "macos"))]
-            assert_eq!(config.ask_hotkey, "Ctrl+.");
+            assert_eq!(config.ask_hotkey, default_ask_hotkey());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_migrates_old_voice_defaults_only_once() {
+        let mut value = serde_json::to_value(AppConfig::default()).unwrap();
+        value.as_object_mut().unwrap().remove("windows_voice_shortcuts");
+        for (key, old) in [("ask", "Ctrl+."), ("translate", "Ctrl+Shift+/")] {
+            let binding = serde_json::to_value(ShortcutBinding::from_hotkey(old)).unwrap();
+            value["hotkeys"][key] = binding.clone();
+            value["hotkeys"][format!("{key}Bindings")] = serde_json::json!([binding]);
+        }
+        let migrated = AppConfig::from_stored_value(value.clone()).unwrap();
+        assert_eq!(migrated.ask_hotkey, "RightAlt+Space");
+        assert_eq!(migrated.hotkeys.translate.unwrap().primary, "RightShift");
+        value["windows_voice_shortcuts"] = serde_json::json!(true);
+        assert_eq!(AppConfig::from_stored_value(value).unwrap().ask_hotkey, "Ctrl+.");
+    }
+
+    #[tokio::test]
+    async fn history_recordings_are_optional_and_follow_deletion() {
+        let store = temp_history_store("voice");
+        let mut entry = test_history_entry(1, "2026-12-13T10:00:00");
+        entry.raw_text = "开会 Easy Type，10 点".into();
+        entry.duration_ms = Some(4000);
+        store.add_with_audio(entry, &HistoryRetentionPolicy::default(), Some(vec![1,2])).await.unwrap();
+        let usage = store.usage().unwrap();
+        assert_eq!(usage["words"], 6);
+        assert_eq!(usage["duration"], 4000);
+        let id = usage["clips"][0].as_i64().unwrap();
+        assert_eq!(store.recording(id).unwrap(), vec![1,2]);
+        store.remove_entry(id).await.unwrap();
+        assert!(store.recording(id).is_err());
+        assert_eq!(store.usage().unwrap()["duration"], 0);
+        assert!(!AppConfig::default().retain_audio);
     }
 
     fn test_history_entry(id: i64, created_at: &str) -> HistoryEntry {

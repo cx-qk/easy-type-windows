@@ -215,6 +215,24 @@ pub(crate) fn dictation_api_connection(config: &crate::storage::AppConfig) -> Re
     Ok(Some(json!({ "baseUrl": base_url, "apiKey": api_key, "modelId": model_id })))
 }
 
+pub(crate) async fn voice_request(
+    text: &str, config: &crate::storage::AppConfig, selection: Option<&str>, target: Option<&str>,
+) -> Result<(String, String), String> {
+    let mut explicit = config.clone();
+    explicit.dictation_cleanup_enabled = true;
+    let connection = dictation_api_connection(&explicit)?.ok_or("请先配置文字模型")?;
+    let response = request(reqwest::Method::POST, "/dictation/voice", Some(json!({
+        "text": text, "connection": connection, "selection": selection, "target": target,
+    }))).await?;
+    let answer = response["text"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("模型返回空结果")?;
+    let action = response["action"].as_str().ok_or("缺少操作类型")?;
+    match (action, target, selection) {
+        ("translate", Some(_), _) | ("answer", None, _) | ("replace", None, Some(_)) =>
+            Ok((action.to_owned(), answer.to_owned())),
+        _ => Err("无法确认操作类型".into()),
+    }
+}
+
 pub async fn cleanup_dictation(
     text: &str,
     config: &crate::storage::AppConfig,

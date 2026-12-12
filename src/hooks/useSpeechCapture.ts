@@ -19,6 +19,27 @@ interface Session {
   meter?: ReturnType<typeof setInterval>
 }
 
+// The capture host is unique. Play each cue only once across all windows.
+function playCue(start: boolean) {
+  if (!useAppStore.getState().savedConfig?.recording_sounds || typeof AudioContext === 'undefined') return
+  try {
+    const audio = new AudioContext()
+    const osc = audio.createOscillator()
+    const gain = audio.createGain()
+    const now = audio.currentTime
+    osc.frequency.setValueAtTime(start ? 540 : 800, now)
+    osc.frequency.exponentialRampToValueAtTime(start ? 800 : 540, now + 0.09)
+    gain.gain.setValueAtTime(0, now)
+    gain.gain.linearRampToValueAtTime(0.065, now + 0.012)
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12)
+    osc.connect(gain).connect(audio.destination)
+    osc.onended = () => { void audio.close() }
+    void audio.resume().catch(() => audio.close())
+    osc.start()
+    osc.stop(now + 0.13)
+  } catch { /* Feedback must not interrupt capture. */ }
+}
+
 // The hidden-capable main WebView owns the microphone and capture lifecycle.
 export function useSpeechCapture() {
   useEffect(() => {
@@ -143,6 +164,10 @@ export function useSpeechCapture() {
       void handle(event.payload).catch((error) => fail(event.payload.id, error))
     })
     const unsubscribeConfig = useAppStore.subscribe((state, previous) => {
+      if (state.pipelineState !== previous.pipelineState) {
+        if (state.pipelineState === 'recording') playCue(true)
+        else if (previous.pipelineState === 'recording') playCue(false)
+      }
       const device = state.savedConfig?.microphone_device?.id ?? ''
       if (device === (previous.savedConfig?.microphone_device?.id ?? '')) return
       for (const { recording, ending } of sessions.values()) {

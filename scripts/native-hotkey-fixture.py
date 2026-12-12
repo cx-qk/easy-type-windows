@@ -196,6 +196,8 @@ else:
     key, scan, flags = {'rightalt': (0xA5, 0x38, 1),
                         'leftalt': (0xA4, 0x38, 0),
                         'control': (0x11, 0x1D, 0),
+                        'rightshift': (0xA1, 0x36, 0),
+                        'leftcontrol': (0xA2, 0x1D, 0),
                         'shift': (0xA0, 0x2A, 0),
                         'a': (0x41, 0x1E, 0),
                         'b': (0x42, 0x30, 0),

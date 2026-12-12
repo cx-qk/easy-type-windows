@@ -1,17 +1,17 @@
-use super::{windows_clipboard_transaction, windows_focus, InsertResult, InsertionStrategy};
+use super::{windows_clipboard_transaction, windows_focus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
 };
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct NativeFocus {
+pub(super) struct NativeFocus {
     window: usize,
     control: usize,
     process: u32,
 }
 
 impl NativeFocus {
-    pub(crate) fn capture() -> Option<Self> {
+    pub(super) fn capture() -> Option<Self> {
         unsafe {
             let window = GetForegroundWindow();
             if window.is_null() {
@@ -28,7 +28,7 @@ impl NativeFocus {
         }
     }
 
-    fn still_focused(&self) -> bool {
+    pub(super) fn still_focused(&self) -> bool {
         Self::capture().as_ref() == Some(self)
     }
 }
@@ -40,18 +40,8 @@ pub(crate) struct DictationTarget {
 }
 
 impl DictationTarget {
-    pub(crate) fn resolve(native: NativeFocus) -> Option<Self> {
-        if !native.still_focused() {
-            return None;
-        }
-        let input_id = windows_focus::focused_input_id()?;
-        native.still_focused().then_some(Self { native, input_id })
-    }
-
-    fn still_focused(&self) -> bool {
-        self.native.still_focused()
-            && windows_focus::focused_input_id().as_ref() == Some(&self.input_id)
-            && self.native.still_focused()
+    pub(super) fn new(native: NativeFocus, input_id: Vec<i32>) -> Self {
+        Self { native, input_id }
     }
 
     pub(crate) fn value_for_learning(&self) -> Option<String> {
@@ -60,16 +50,30 @@ impl DictationTarget {
         }
         windows_focus::input_value(&self.input_id, 8192)
     }
+}
 
-    pub(crate) fn paste(&self, text: &str, owner: usize, commit: impl FnOnce() -> bool) -> InsertResult {
-        let strategy = InsertionStrategy::ClipboardPaste;
-        match windows_clipboard_transaction::paste(owner, text, || self.still_focused(), commit) {
-            Ok(()) => InsertResult::inserted(strategy, text.chars().count()),
-            Err(reason) => {
-                let mut result = InsertResult::failed(strategy);
-                result.message = Some(reason);
-                result
-            }
-        }
+// The clipboard must stay available briefly after SendInput. Let the same worker
+// restore it under the transaction lock without delaying the next recording.
+pub(crate) async fn paste(
+    owner: Option<usize>,
+    text: String,
+    learn: bool,
+    expected: Option<windows_focus::Selection>,
+    commit: impl FnOnce() -> bool + Send + 'static,
+) -> Result<Option<(DictationTarget, String)>, String> {
+    let owner = owner.ok_or("Clipboard window is unavailable")?;
+    let (sent, received) = tokio::sync::oneshot::channel();
+    let worker = tokio::task::spawn_blocking(move || {
+        windows_clipboard_transaction::paste(owner, &text, learn, expected.as_ref(), commit, |learning| {
+            let _ = sent.send(learning);
+        })
+    });
+    match received.await {
+        Ok(learning) => Ok(learning),
+        Err(_) => match worker.await {
+            Ok(Err(reason)) => Err(reason),
+            Ok(Ok(())) => Err("Paste completed without a delivery signal".into()),
+            Err(error) => Err(format!("Could not run dictation output: {error}")),
+        },
     }
 }

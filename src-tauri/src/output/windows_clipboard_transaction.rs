@@ -1,3 +1,4 @@
+use super::{windows_dictation_output::{DictationTarget, NativeFocus}, windows_focus};
 use std::{mem::size_of, sync::Mutex, thread, time::Duration};
 use windows::{
     core::{w, PCWSTR},
@@ -148,8 +149,10 @@ impl Drop for ClipboardItem {
 pub(super) fn paste(
     owner: usize,
     text: &str,
-    target_matches: impl Fn() -> bool,
+    learning_enabled: bool,
+    expected: Option<&windows_focus::Selection>,
     commit: impl FnOnce() -> bool,
+    on_sent: impl FnOnce(Option<(DictationTarget, String)>),
 ) -> Result<(), String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_V,
@@ -157,9 +160,6 @@ pub(super) fn paste(
 
     let _transaction = PASTE_TRANSACTION.lock().unwrap_or_else(|e| e.into_inner());
     super::windows_modifier_guard::wait_for_modifier_release().map_err(|e| e.to_string())?;
-    if !target_matches() {
-        return Err("The original input no longer has focus".into());
-    }
     let owner = HWND(owner as *mut _);
     let units: Vec<_> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let privacy_format = unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };
@@ -172,6 +172,21 @@ pub(super) fn paste(
     ];
     let clipboard = Clipboard::open(owner)?;
     let mut original = clipboard.snapshot()?;
+    let saved_sequence = unsafe { GetClipboardSequenceNumber() };
+    drop(clipboard);
+
+    // Never call into another application's accessibility provider while
+    // holding the clipboard. Copying large clipboard formats can take time.
+    // Resolve the editor once, after transcription and cleanup.
+    let native = NativeFocus::capture().ok_or("No window has keyboard focus at output")?;
+    windows_focus::check_output_safety()?;
+    if expected.is_some() && windows_focus::selection().as_ref() != expected {
+        return Err("The selection changed while editing".into());
+    }
+    let clipboard = Clipboard::open(owner)?;
+    if unsafe { GetClipboardSequenceNumber() } != saved_sequence {
+        return Err("The clipboard changed during input lookup".into());
+    }
     if let Err(reason) = clipboard.replace(&mut temporary) {
         let _ = clipboard.replace(&mut original);
         return Err(reason);
@@ -191,9 +206,12 @@ pub(super) fn paste(
     };
     let keys = [input(VK_CONTROL, 0), input(VK_V, 0), input(VK_V, KEYEVENTF_KEYUP), input(VK_CONTROL, KEYEVENTF_KEYUP)];
     let result = (|| {
-        super::windows_modifier_guard::wait_for_modifier_release().map_err(|e| e.to_string())?;
-        if !target_matches() {
-            return Err("The original input lost focus before paste".into());
+        if super::windows_modifier_guard::any_modifier_is_down() {
+            return Err("A modifier was pressed while preparing the paste".into());
+        }
+        // Only guard against a window switch during clipboard preparation.
+        if !native.still_focused() {
+            return Err("The focused window changed while preparing the clipboard".into());
         }
         if !still_owns_clipboard() {
             return Err("Another program replaced the clipboard before paste".into());
@@ -203,7 +221,14 @@ pub(super) fn paste(
         }
         let count = unsafe { SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32) };
         if count == keys.len() as u32 {
-            thread::sleep(PASTE_SETTLE);
+            let sent_at = std::time::Instant::now();
+            let learning = if learning_enabled {
+                thread::sleep(std::time::Duration::from_millis(200));
+                native.still_focused().then(|| windows_focus::pasted_input(text)).flatten()
+                    .map(|id| (DictationTarget::new(native.clone(), id), String::new()))
+            } else { None };
+            on_sent(learning);
+            thread::sleep(PASTE_SETTLE.saturating_sub(sent_at.elapsed()));
             Ok(())
         } else {
             if count > 0 {

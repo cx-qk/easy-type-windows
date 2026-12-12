@@ -50,7 +50,7 @@ describe('HomePage dictation result recovery', () => {
     useAppStore.setState({ history: [historyEntry] })
     render(<HomePage />)
 
-    expect(screen.getByText('未能完整写入原输入框，可复制下方文字。')).toBeInTheDocument()
+    expect(screen.getByText('未能完整写入当前输入框，可复制下方文字。')).toBeInTheDocument()
     expect(screen.getByText(historyEntry.polished_text)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '复制' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(historyEntry.polished_text))
@@ -70,7 +70,7 @@ describe('HomePage dictation result recovery', () => {
     })
     render(<HomePage />)
 
-    expect(screen.getByText('未能完整写入原输入框，可复制下方文字。')).toBeInTheDocument()
+    expect(screen.getByText('未能完整写入当前输入框，可复制下方文字。')).toBeInTheDocument()
     expect(screen.getByText('本次录音')).toBeInTheDocument()
   })
 })

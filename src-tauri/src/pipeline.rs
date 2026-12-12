@@ -185,9 +185,17 @@ impl PipelineState {
 
 #[derive(Clone)]
 struct SttTaskControl {
+    pcm: Option<Arc<Mutex<Vec<u8>>>>,
     id: u64,
     done: Arc<Notify>,
     abort: Arc<Notify>,
+}
+
+impl SttTaskControl {
+    fn take_pcm(&self) -> Option<Vec<u8>> {
+        let mut bytes = self.pcm.as_ref()?.lock().unwrap_or_else(|e| e.into_inner());
+        (!bytes.is_empty()).then(|| std::mem::take(&mut *bytes))
+    }
 }
 
 fn should_finalize_stt_task(
@@ -703,7 +711,10 @@ pub struct PipelineHandle {
     state: Arc<AtomicU8>,
     startup_cancelled: Arc<tokio::sync::Notify>,
     #[cfg(windows)]
-    dictation_target: Arc<Mutex<Option<tokio::task::JoinHandle<Option<output::windows_dictation_output::DictationTarget>>>>>,
+    feedback: Arc<Mutex<Option<crate::recording_feedback::RecordingFeedback>>>,
+    gesture: Arc<Mutex<Option<Arc<crate::native_hotkey::NativeHotkeyGesture>>>>,
+    #[cfg(windows)]
+    last_text: Arc<Mutex<Option<String>>>,
     audio_handle: Arc<Mutex<Option<AudioCaptureHandle>>>,
     /// Retained through browser decoding/finalization, after the capture handle is stopped.
     active_capture_id: Arc<Mutex<Option<String>>>,
@@ -973,8 +984,6 @@ impl PipelineHandle {
             context_detector,
             state: Arc::new(AtomicU8::new(PipelineState::Idle.as_u8())),
             startup_cancelled: Arc::new(tokio::sync::Notify::new()),
-            #[cfg(windows)]
-            dictation_target: Arc::new(Mutex::new(None)),
             audio_handle: Arc::new(Mutex::new(None)),
             active_capture_id: Arc::new(Mutex::new(None)),
             audio_volume: Arc::new(Mutex::new(0.0)),
@@ -990,6 +999,11 @@ impl PipelineHandle {
             preloaded_correction_rules: Arc::new(Mutex::new(None)),
             preloaded_selected_text: Arc::new(Mutex::new(None)),
             preloaded_voice_mode: Arc::new(Mutex::new(None)),
+            gesture: Default::default(),
+            #[cfg(windows)]
+            last_text: Default::default(),
+            #[cfg(windows)]
+            feedback: Default::default(),
             cloud_operation_id: Arc::new(Mutex::new(None)),
             recording_start: Arc::new(Mutex::new(None)),
             active_translation_operation: Arc::new(Mutex::new(None)),
@@ -1002,6 +1016,9 @@ impl PipelineHandle {
         self.state.store(new_state.as_u8(), Ordering::SeqCst);
         crate::hotkey::sync_escape_shortcut(&self.app_handle);
         if new_state == PipelineState::Idle {
+            #[cfg(windows)]
+            self.feedback.lock().unwrap_or_else(|e| e.into_inner()).take();
+            self.gesture.lock().unwrap_or_else(|e| e.into_inner()).take();
             let capture_id = self.active_capture_id.lock().unwrap_or_else(|e| e.into_inner()).take();
             if let Some(id) = capture_id { crate::audio::browser::finish(&id, true); }
             *self
@@ -1132,6 +1149,32 @@ impl PipelineHandle {
             .unwrap_or_default()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn cancel_held_tap(&self, gesture: &Arc<crate::native_hotkey::NativeHotkeyGesture>) -> bool {
+        let current = self.gesture.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if !current.is_some_and(|g| Arc::ptr_eq(&g, gesture)) ||
+            !matches!(self.current_state(), PipelineState::Recording | PipelineState::Preparing) { return false; }
+        self.abort();
+        true
+    }
+
+    pub(crate) fn promote_voice_mode(&self, mode: crate::voice_intent::VoiceMode) {
+        if self.current_state() != PipelineState::Recording { return; }
+        *self.preloaded_voice_mode.lock().unwrap_or_else(|e| e.into_inner()) = Some(mode);
+        if mode == crate::voice_intent::VoiceMode::Translate {
+            let config = self.preloaded_config.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+            *self.active_translation_operation.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(TranslationOperationState::new(config.translation.active_target));
+        }
+        let _ = self.app_handle.emit("pipeline:voice_mode", mode);
+    }
+
+    pub async fn start_ask(&self) -> Result<()> {
+        let gesture = Arc::new(crate::native_hotkey::NativeHotkeyGesture::default());
+        gesture.mode.store(crate::voice_intent::VoiceMode::Ask as u8, Ordering::SeqCst);
+        self.start_with_hotkey_gesture(Default::default(), Some(gesture)).await
+    }
+
     pub async fn start(&self) -> Result<()> {
         self.start_with_options(PipelineStartOptions::default())
             .await
@@ -1149,9 +1192,6 @@ impl PipelineHandle {
         // Hold pipeline_lock for the entire setup so stop() cannot read
         // partially-initialised state (preloaded_config, audio_handle, etc.).
         let _guard = self.pipeline_lock.lock().await;
-        if cfg!(windows) && options.force_translate {
-            anyhow::bail!("Only speech transcription is available");
-        }
 
         if gesture.as_ref().is_some_and(|gesture| gesture.cancelled.load(Ordering::SeqCst)) {
             return Ok(());
@@ -1175,6 +1215,7 @@ impl PipelineHandle {
         {
             return Ok(());
         }
+        *self.gesture.lock().unwrap_or_else(|e| e.into_inner()) = gesture.clone();
         self.set_state(PipelineState::Preparing);
         // The hook can cancel while this task is waiting to be scheduled. Check
         // again after reserving Preparing so a fast ordinary chord cannot leave
@@ -1184,8 +1225,8 @@ impl PipelineHandle {
             return Ok(());
         }
 
-        // Request microphone access before resolving the insertion target,
-        // reading settings or connecting STT. Early speech stays in the PCM queue.
+        // Request microphone access before reading settings or connecting STT.
+        // Early speech stays in the PCM queue.
         let early_capture = if cfg!(windows) {
             let mut capture_id = self.active_capture_id.lock().unwrap_or_else(|e| e.into_inner());
             if self.abort_flag.load(Ordering::SeqCst) {
@@ -1205,15 +1246,6 @@ impl PipelineHandle {
         } else {
             None
         };
-
-        #[cfg(windows)]
-        {
-            let target = output::windows_dictation_output::NativeFocus::capture().map(|native| {
-                // Resolve the insertion target after requesting microphone access.
-                tokio::task::spawn_blocking(move || output::windows_dictation_output::DictationTarget::resolve(native))
-            });
-            *self.dictation_target.lock().unwrap_or_else(|error| error.into_inner()) = target;
-        }
 
         // Clear accumulated text
         self.accumulated_text
@@ -1244,13 +1276,13 @@ impl PipelineHandle {
             .preloaded_config
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(config_data.clone());
-        *self
-            .preloaded_app_ctx
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(
-            self.context_detector
-                .snapshot_for_recording_enabled(config_data.context_adaptation_enabled),
-        );
+        #[cfg(not(windows))]
+        {
+            *self.preloaded_app_ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(
+                self.context_detector
+                    .snapshot_for_recording_enabled(config_data.context_adaptation_enabled),
+            );
+        }
         let dictionary_store = self.app_handle.state::<storage::DictionaryStore>();
         let saved_corrections = dictionary_store.enabled_correction_rules().await;
         let (dict_words, dictation_dictionary) = if cfg!(windows) {
@@ -1676,7 +1708,18 @@ impl PipelineHandle {
             .force_translate
             .then(|| TranslationOperationState::new(config_data.translation.active_target.clone()));
         self.set_state(PipelineState::Recording);
-        let _ = self.app_handle.emit("pipeline:voice_mode", voice_mode);
+        #[cfg(windows)]
+        if config_data.mute_background {
+            let mut feedback = self.feedback.lock().unwrap_or_else(|e| e.into_inner());
+            if self.current_state() == PipelineState::Recording { *feedback = crate::recording_feedback::begin(); }
+        }
+        let mode = gesture.as_ref().map(|g| g.mode.load(Ordering::SeqCst));
+        use crate::voice_intent::VoiceMode;
+        self.promote_voice_mode(match mode {
+            Some(n) if n == VoiceMode::Ask as u8 => VoiceMode::Ask,
+            Some(n) if n == VoiceMode::Translate as u8 => VoiceMode::Translate,
+            _ => voice_mode,
+        });
         let _ = self
             .app_handle
             .emit("recording:deadline", recording_deadline.event);
@@ -1713,6 +1756,7 @@ impl PipelineHandle {
         let app_handle = self.app_handle.clone();
         let accumulated = self.accumulated_text.clone();
         let stt_control = SttTaskControl {
+            pcm: (config_data.history_enabled && config_data.retain_audio).then(Default::default),
             id: session_id,
             done: Arc::new(Notify::new()),
             abort: Arc::new(Notify::new()),
@@ -1742,6 +1786,10 @@ impl PipelineHandle {
                     chunk = audio_rx.recv() => {
                         match chunk {
                             Some(data) => {
+                                if let Some(pcm) = &stt_control.pcm {
+                                    let mut bytes = pcm.lock().unwrap_or_else(|e| e.into_inner());
+                                    if bytes.len() + data.len() <= 4 * 1024 * 1024 - 44 { bytes.extend_from_slice(&data); }
+                                }
                                 if let Err(error) = provider.send_audio(&data).await {
                                     tracing::error!("STT send audio error: {}", error);
                                     crate::error::emit_cloud_session_invalid(&app_handle, &error);
@@ -1968,8 +2016,12 @@ impl PipelineHandle {
         crate::refresh_tray(&self.app_handle);
 
         let stop_start = std::time::Instant::now();
+        let duration_ms = self.recording_start.lock().unwrap_or_else(|e| e.into_inner())
+            .take().map(|start| start.elapsed().as_millis() as i64);
         #[cfg(windows)]
-        let dictation_target = self.dictation_target.lock().unwrap_or_else(|error| error.into_inner()).take();
+        self.feedback.lock().unwrap_or_else(|e| e.into_inner()).take();
+        #[cfg(windows)]
+        self.context_detector.notify_focus_changed();
 
         // Capture selected text now — hotkey is released so Ctrl+C won't conflict.
         // Small delay to ensure hotkey modifiers are fully released (especially in toggle mode).
@@ -2025,6 +2077,7 @@ impl PipelineHandle {
             config.translation.active_target = target.clone();
             config.target_lang = target;
         }
+        #[cfg(not(windows))]
         let app_ctx = self
             .preloaded_app_ctx
             .lock()
@@ -2094,6 +2147,15 @@ impl PipelineHandle {
             Some(text) => text,
             None => {
                 if let Some(control) = &stt_control {
+                    if !self.abort_flag.load(Ordering::SeqCst) && control.pcm.is_some() {
+                        let pcm = control.take_pcm();
+                        if pcm.is_some() {
+                            let context = self.context_detector.snapshot_for_recording_enabled(false);
+                            self.save_history("", "", &context, duration_ms, &config, HistoryOutputMetadata {
+                                status: Some("failed".into()), error: Some("未识别出文字，可重新识别".into()),
+                            }, pcm).await;
+                        }
+                    }
                     self.clear_stt_session(control.id);
                 }
                 return Ok(());
@@ -2119,7 +2181,7 @@ impl PipelineHandle {
 
         // ── Phase 2: LLM polish + output ───────────────────────────────
         #[cfg(windows)]
-        let uses_dictation_model = true;
+        let uses_dictation_model = _voice_mode == crate::voice_intent::VoiceMode::Dictate;
         #[cfg(not(windows))]
         let uses_dictation_model =
             voice_intent.kind == crate::voice_intent::VoiceIntentKind::DictateInsert;
@@ -2159,14 +2221,50 @@ impl PipelineHandle {
             }
         }
         #[cfg(windows)]
-        let polish_outcome = {
-            let target = match dictation_target {
-                Some(lookup) => lookup.await.ok().flatten(),
-                None => None,
+        let polish_outcome = if !uses_dictation_model {
+            let Some(control) = stt_control.as_ref() else { return Ok(()); };
+            let started = std::time::Instant::now();
+            let ask = _voice_mode == crate::voice_intent::VoiceMode::Ask;
+            let selection = if ask {
+                tokio::task::spawn_blocking(output::windows_focus::selection).await.ok().flatten()
+            } else { None };
+            if !should_finalize_stt_task(&self.abort_flag, &self.active_stt_session_id, control.id) { return Ok(()); }
+            let response = tokio::select! {
+                biased;
+                _ = control.abort.notified() => return Ok(()),
+                result = crate::local_runtime::voice_request(&raw_text, &config,
+                    selection.as_ref().map(|s| s.text.as_str()),
+                    (!ask).then_some(config.translation.active_target.as_str())) => result,
             };
+            if !should_finalize_stt_task(&self.abort_flag, &self.active_stt_session_id, control.id) { return Ok(()); }
+            match response {
+                Ok((action, text)) => {
+                    let _ = self.app_handle.emit("llm:chunk", &text);
+                    if action == "answer" {
+                        use crate::voice_intent::VoiceIntentKind;
+                        let intent = if selection.is_some() { VoiceIntentKind::AskSelection } else { VoiceIntentKind::OpenQuestion };
+                        let result = crate::commands::ask::show_answer_window_with_metadata(
+                            &self.app_handle, raw_text.clone(), text.clone(), intent, selection.is_some(), false);
+                        if let Err(message) = &result { let _ = self.app_handle.emit("pipeline:error", message); }
+                        PolishTextOutcome { final_text: text, llm_elapsed: started.elapsed(),
+                            history_output_status: Some(if result.is_ok() { "popup" } else { "failed" }.into()),
+                            history_output_error: result.err(), voice_execution: None }
+                    } else {
+                        let mut outcome = self.output_local_dictation(&text, &config, Some(control.id), selection).await;
+                        outcome.llm_elapsed = started.elapsed();
+                        outcome
+                    }
+                }
+                Err(reason) => {
+                    let _ = crate::commands::ask::show_error_window(&self.app_handle, reason.clone());
+                    PolishTextOutcome { final_text: raw_text.clone(), llm_elapsed: started.elapsed(),
+                        history_output_status: Some("failed".into()), history_output_error: Some(reason), voice_execution: None }
+                }
+            }
+        } else {
             let mut outcome = self.output_local_dictation(
                 cleaned.as_deref().unwrap_or(&raw_text),
-                target, &config, stt_control.as_ref().map(|control| control.id),
+                &config, stt_control.as_ref().map(|control| control.id), None,
             ).await;
             outcome.llm_elapsed = cleanup_elapsed;
             outcome
@@ -2208,19 +2306,15 @@ impl PipelineHandle {
             })
             .await
         };
+        // The cached profile labels history only. It never selects the paste destination.
+        #[cfg(windows)]
+        let app_ctx = self.context_detector
+            .snapshot_for_recording_enabled(config.context_adaptation_enabled);
         let final_text = polish_outcome.final_text;
         let llm_elapsed = polish_outcome.llm_elapsed;
 
         // ── Phase 3: Timing, history, cleanup ──────────────────────────
         let total_elapsed = stop_start.elapsed();
-
-        // Compute recording duration
-        let duration_ms = self
-            .recording_start
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .map(|start| start.elapsed().as_millis() as i64);
 
         tracing::info!(
             "[Pipeline Timing] Total stop(): {}ms (STT: {}ms, LLM: {}ms, Output+Save: {}ms)",
@@ -2254,6 +2348,7 @@ impl PipelineHandle {
                 status: polish_outcome.history_output_status,
                 error: polish_outcome.history_output_error,
             },
+            stt_control.as_ref().and_then(SttTaskControl::take_pcm),
         )
         .await;
 
@@ -2267,56 +2362,53 @@ impl PipelineHandle {
     }
 
     #[cfg(windows)]
+    pub(crate) fn last_dictation(&self) -> Option<String> {
+        self.last_text.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    #[cfg(windows)]
     async fn output_local_dictation(
         &self, text: &str,
-        target: Option<output::windows_dictation_output::DictationTarget>,
         config: &storage::AppConfig, session_id: Option<u64>,
+        expected: Option<output::windows_focus::Selection>,
     ) -> PolishTextOutcome {
         let strategy = output::InsertionStrategy::ClipboardPaste;
         let clipboard_owner = self.app_handle.get_webview_window("main")
             .and_then(|window| window.hwnd().ok()).map(|handle| handle.0 as usize);
         let pipeline = self.clone();
-        let sending = text.to_owned();
-        let learning_enabled = config.dictation_conversion_enabled;
-        let result = tokio::task::spawn_blocking(move || {
-            let Some(target) = target else {
-                let mut result = output::InsertResult::failed(strategy);
-                result.message = Some("No editable input was focused when dictation started".into());
-                return result;
-            };
-            let Some(clipboard_owner) = clipboard_owner else {
-                let mut result = output::InsertResult::failed(strategy);
-                result.message = Some("Clipboard window is unavailable".into());
-                return result;
-            };
-            let before = learning_enabled.then(|| target.value_for_learning()).flatten();
-            let result = target.paste(
-                &sending, clipboard_owner, || {
-                    if pipeline.abort_flag.load(Ordering::SeqCst)
-                        || session_id != Some(pipeline.active_stt_session_id.load(Ordering::SeqCst)) {
-                        return false;
-                    }
-                    if pipeline.state.compare_exchange(
-                        PipelineState::Transcribing.as_u8(), PipelineState::Outputting.as_u8(),
-                        Ordering::SeqCst, Ordering::SeqCst,
-                    ).is_err() {
-                        return false;
-                    }
-                    let _ = pipeline.app_handle.emit("pipeline:state", PipelineState::Outputting);
-                    true
-                },
-            );
-            if result.status == output::InsertStatus::Inserted {
-                if let (Some(before), Some(id)) = (before, session_id) {
-                    pipeline.learn_from_dictation_edit(target, before, sending, id);
+        let delivery = output::windows_dictation_output::paste(
+            clipboard_owner, text.to_owned(), config.dictation_conversion_enabled && config.dictation_learning_enabled, expected,
+            move || {
+                if pipeline.abort_flag.load(Ordering::SeqCst)
+                    || session_id != Some(pipeline.active_stt_session_id.load(Ordering::SeqCst)) {
+                    return false;
                 }
+                if pipeline.state.compare_exchange(
+                    PipelineState::Transcribing.as_u8(), PipelineState::Outputting.as_u8(),
+                    Ordering::SeqCst, Ordering::SeqCst,
+                ).is_err() {
+                    return false;
+                }
+                let _ = pipeline.app_handle.emit("pipeline:state", PipelineState::Outputting);
+                true
+            },
+        ).await;
+        if !self.abort_flag.load(Ordering::SeqCst) && session_id == Some(self.active_stt_session_id.load(Ordering::SeqCst)) {
+            *self.last_text.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_owned());
+        }
+        let result = match delivery {
+            Ok(learning) => {
+                if let (Some((target, before)), Some(id)) = (learning, session_id) {
+                    self.learn_from_dictation_edit(target, before, text.to_owned(), id);
+                }
+                output::InsertResult::inserted(strategy, text.chars().count())
             }
-            result
-        }).await.unwrap_or_else(|error| {
-            let mut result = output::InsertResult::failed(strategy);
-            result.message = Some(format!("Could not run dictation output: {error}"));
-            result
-        });
+            Err(reason) => {
+                let mut result = output::InsertResult::failed(strategy);
+                result.message = Some(reason);
+                result
+            }
+        };
         let _ = self.app_handle.emit("pipeline:insert_result", &result);
         let metadata = history_output_metadata_for_output_result(Ok(&result), false);
         if result.status != output::InsertStatus::Inserted {
@@ -2353,7 +2445,7 @@ impl PipelineHandle {
             }).await.ok().flatten();
             let Some(edit) = correction else { return; };
             let config = pipeline.load_config().await;
-            if !config.dictation_conversion_enabled
+            if !config.dictation_conversion_enabled || !config.dictation_learning_enabled
                 || !should_finalize_stt_task(&pipeline.abort_flag, &pipeline.active_stt_session_id, id) {
                 return;
             }
@@ -3042,6 +3134,7 @@ impl PipelineHandle {
         duration_ms: Option<i64>,
         config: &storage::AppConfig,
         output: HistoryOutputMetadata,
+        pcm: Option<Vec<u8>>,
     ) {
         let policy = config.history_retention_policy();
         if !policy.enabled {
@@ -3075,7 +3168,7 @@ impl PipelineHandle {
         if let Err(e) = self
             .app_handle
             .state::<storage::HistoryStore>()
-            .add_with_policy(entry, &policy)
+            .add_with_audio(entry, &policy, pcm)
             .await
         {
             tracing::error!("Failed to save history: {}", e);

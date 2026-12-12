@@ -232,6 +232,7 @@
     }
   },
   "capsule": {
+    "copyResult": "未写入，点击复制",
     "cancelRecording": "取消录音",
     "translationTarget": "翻译目标",
     "translationTargets": "翻译目标列表",

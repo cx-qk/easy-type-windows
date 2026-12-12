@@ -978,9 +978,12 @@ pub async fn ask_anything(
     token_store: tauri::State<'_, SessionTokenStore>,
     client: tauri::State<'_, reqwest::Client>,
 ) -> Result<String, String> {
-    if cfg!(windows) { return Err("Only speech transcription is available".into()); }
+
     let question = validate_ask_question(&question)?;
     let config = config_state.load().await.map_err(|e| e.to_string())?;
+    if cfg!(windows) {
+        return crate::local_runtime::voice_request(&question, &config, None, None).await.map(|(_, answer)| answer);
+    }
     let voice_intent = route_ask_intent(
         &question,
         false,
@@ -1015,7 +1018,10 @@ pub async fn start_ask_dictation(
     token_store: tauri::State<'_, SessionTokenStore>,
     client: tauri::State<'_, reqwest::Client>,
 ) -> Result<AskDictationStartResult, String> {
-    if cfg!(windows) { return Err("Only speech transcription is available".into()); }
+    if cfg!(windows) {
+        app.state::<crate::pipeline::PipelineHandle>().start_ask().await.map_err(|e| e.to_string())?;
+        return Ok(AskDictationStartResult::empty());
+    }
     if !state.try_begin_starting() {
         return Ok(AskDictationStartResult::empty());
     }
@@ -1031,7 +1037,9 @@ pub async fn start_ask_flow(
     token_store: tauri::State<'_, SessionTokenStore>,
     client: tauri::State<'_, reqwest::Client>,
 ) -> Result<(), String> {
-    if cfg!(windows) { return Err("Only speech transcription is available".into()); }
+    if cfg!(windows) {
+        return app.state::<crate::pipeline::PipelineHandle>().start_ask().await.map_err(|e| e.to_string());
+    }
     if !state.try_begin_starting() {
         return Ok(());
     }
@@ -1542,6 +1550,9 @@ pub async fn stop_ask_flow(
     token_store: tauri::State<'_, SessionTokenStore>,
     client: tauri::State<'_, reqwest::Client>,
 ) -> Result<(), String> {
+    if cfg!(windows) {
+        return app.state::<crate::pipeline::PipelineHandle>().stop().await.map_err(|e| e.to_string());
+    }
     if !state.is_recording() {
         return Ok(());
     }

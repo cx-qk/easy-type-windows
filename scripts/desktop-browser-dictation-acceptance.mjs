@@ -11,6 +11,7 @@ const executable = resolve(process.argv[2])
 const output = resolve(process.argv[3] || 'artifacts/desktop-browser-dictation')
 const repeats = Number(process.env.EASY_TYPE_BROWSER_BENCHMARK_RUNS || 0)
 const exercise = process.env.EASY_TYPE_DESKTOP_EXERCISE
+const testFocus = exercise === 'focus' || process.env.EASY_TYPE_TEST_FOCUS_CHANGE === '1'
 const fixture = resolve(
   process.env.EASY_TYPE_TEST_WAV ||
     'artifacts/desktop-capture-release/official-chinese-fake-microphone.wav',
@@ -128,7 +129,8 @@ try {
   Object.assign(config, {
     hotkey: 'RightAlt',
     hotkey_mode: mode,
-    history_enabled: false,
+    history_enabled: exercise === 'parity',
+    retain_audio: exercise === 'parity',
     dictation_conversion_enabled: exercise === 'learning',
     dictation_cleanup_enabled: false,
     polish_enabled: true,
@@ -141,17 +143,22 @@ try {
     dictationMode: mode,
   })
   await get('update_config', { config })
-  await assert.rejects(async () => get('start_ask_flow'), /Only speech transcription is available/)
+  assert.equal((await get('get_config')).hotkeys.ask.primary, 'Space')
+  assert.equal((await get('get_config')).hotkeys.translate.primary, 'RightShift')
   await until(
     () => get('local_model_status'),
     (s) => ['standby', 'ready'].includes(s.speech.phase),
     'Cached offline ASR',
   )
   await main.evaluate(async () => {
-    window.dictationTest = { state: 'idle', previews: [], insertions: [], errors: [], warnings: [] }
+    window.dictationTest = {
+      state: 'idle', previews: [], transcripts: [], insertions: [], errors: [], warnings: [],
+    }
     for (const [event, field] of [
       ['pipeline:state', 'state'],
+      ['pipeline:voice_mode', 'mode'],
       ['dictation:preview', 'previews'],
+      ['stt:final', 'transcripts'],
       ['pipeline:insert_result', 'insertions'],
       ['pipeline:error', 'errors'],
       ['pipeline:warning', 'warnings'],
@@ -160,7 +167,7 @@ try {
         event,
         target: { kind: 'Any' },
         handler: window.__TAURI_INTERNALS__.transformCallback(({ payload }) => {
-          if (field === 'state') window.dictationTest.state = payload
+          if (field === 'state' || field === 'mode') window.dictationTest[field] = payload
           else window.dictationTest[field].push(payload)
         }),
       })
@@ -188,7 +195,226 @@ try {
   const first = page.getByRole('textbox', { name: 'First input' })
   await first.click()
   const evidence = () => main.evaluate(() => window.dictationTest)
-  if (exercise) {
+  if (exercise === 'parity') {
+    assert.equal(process.env.USERNAME, 'WDAGUtilityAccount')
+    assert.equal(process.env.EASY_TYPE_OFFLINE, '1')
+    modelFixture = createServer(async (req, res) => {
+      const pieces = []
+      for await (const piece of req) pieces.push(piece)
+      const {messages, model} = JSON.parse(Buffer.concat(pieces).toString())
+      const payload = messages.at(-1).content
+      const content = payload.includes('"selection"') ? '{"action":"replace","text":"Edited"}' :
+        payload.includes('"transcript"') ? 'Translated' : 'Answer fixture'
+      const event = (choice) => 'data: ' + JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk',
+        created: 42, model, choices: [{ index: 0, ...choice }] }) + '\n\n'
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(event({delta:{role:'assistant',content},finish_reason:null}))
+      res.end(event({delta:{},finish_reason:'stop'})+'data: [DONE]\n\n')
+    })
+    await new Promise((resolve) => modelFixture.listen(0, '127.0.0.1', resolve))
+    modelFixtureUrl = 'http://127.0.0.1:' + modelFixture.address().port
+    const canonical = await get('save_dictation_model_key', { baseUrl:modelFixtureUrl, apiKey:'easytype-test-only' })
+    await get('update_config', { config:{...config,dictation_cleanup_base_url:canonical,dictation_cleanup_model:'fixture'} })
+    async function voice(combo, mode) {
+      const prior = await evidence()
+      key('rightalt','down')
+      key(combo, 'tap')
+      key('rightalt','up')
+      await until(evidence, (s) => s.mode === mode && s.previews.length > prior.previews.length, 'Ready for ' + mode)
+      key('rightalt','tap')
+      await until(evidence, (s) => s.state === 'idle' && s.transcripts.length > prior.transcripts.length, 'Finish ' + mode)
+    }
+    const priorClips = (await get('history_usage')).clips.length
+    await voice('rightshift', 'translate')
+    await until(() => first.inputValue(), (v) => v === 'Translated', 'Translation output')
+    report.checks.push({ translation: true })
+    await first.fill('Original')
+    await first.selectText()
+    await voice('space', 'ask')
+    await until(() => first.inputValue(), (v) => v === 'Edited', 'Selection output')
+    report.checks.push({ rewrite: true })
+    const usage = await get('history_usage')
+    assert.equal(usage.clips.length, priorClips + 2)
+    assert.ok(usage.words > 0 && usage.duration > 0)
+    const id = usage.clips[0]
+    const wav = await main.evaluate(async (id) => {
+      const buffer = await window.__TAURI_INTERNALS__.invoke('history_audio', { id })
+      const bytes = new Uint8Array(buffer)
+      const audio = await new AudioContext().decodeAudioData(bytes.buffer.slice(0))
+      return {header: new TextDecoder().decode(bytes.slice(0, 4)), duration: audio.duration}
+    }, id)
+    assert.equal(wav.header, 'RIFF')
+    assert.ok(wav.duration > 0)
+    assert.ok((await get('download_recording', {id})).endsWith('.wav'))
+    const retry = await get('retry_recording', {id})
+    assert.ok(retry.trim().length > 0)
+    report.checks.push({ recording: true, download: true, stats: true, retry: true })
+    await first.fill('')
+    await voice('space', 'ask')
+    await until(async () => windows().find((p) => p.url().endsWith('#ask'))?.locator('body').innerText(), (v) => v?.includes('Answer fixture'), 'Answer window')
+    assert.equal(await first.inputValue(), '')
+    report.checks.push({ answerPopup: true })
+    await get('clear_history')
+    assert.equal((await get('history_usage')).clips.length, 0)
+    report.checks.push({ clearedAudio: true })
+  } else if (testFocus) {
+    const second = page.getByRole('textbox', { name: 'Second input' })
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML(
+        'beforeend',
+        '<button>Outside</button><div contenteditable="true"></div><input type="password"><textarea readonly>Locked</textarea>',
+      )
+    })
+    const outside = page.getByRole('button', { name: 'Outside' })
+    const password = page.locator('input[type=password]')
+    const locked = page.locator('textarea[readonly]')
+    const microphoneKey = (edge) => key('rightalt', mode === 'toggle' ? 'tap' : edge)
+    const readClipboard = () => get('plugin:clipboard-manager|read_text').catch(() => null)
+    const sandbox = process.env.USERNAME === 'WDAGUtilityAccount'
+    if (sandbox) await get('plugin:clipboard-manager|write_text', {text: 'Saved clipboard fixture'})
+    const originalClipboard = await readClipboard()
+    if (sandbox) assert.equal(originalClipboard, 'Saved clipboard fixture')
+    const listen = async (start, finish, name, blocked = false) => {
+      const prior = await evidence()
+      await start.focus()
+      microphoneKey('down')
+      await until(
+        evidence,
+        (state) => state.previews.slice(prior.previews.length).some((p) => p.current),
+        name + ' recording',
+      )
+      await finish()
+      microphoneKey('up')
+      const final = await until(
+        evidence,
+        (state) => state.state === 'idle' && state.insertions.length > prior.insertions.length,
+        name + ' output',
+      )
+      assert.equal(final.insertions.length, prior.insertions.length + 1)
+      const result = final.insertions.at(-1)
+      assert.equal(result.status, blocked ? 'failed' : 'inserted', JSON.stringify(result))
+      assert.equal(result.charsInserted > 0, !blocked)
+      assert.ok(final.transcripts.length > prior.transcripts.length)
+      const transcript = final.transcripts.at(-1)
+      if (!blocked) assert.equal(result.charsInserted, Array.from(transcript).length)
+      report.checks.push({ name, mode, status: result.status })
+      return transcript
+    }
+    const measure = async (field, expected) =>
+      until(() => field.inputValue(), (value) => value === expected, 'Exact DOM output', 3000)
+    if (mode === 'toggle' && sandbox) {
+      key('rightalt', 'down')
+      await until(evidence, (s) => s.state === 'preparing' || s.state === 'recording', 'Capture on key down', 580)
+      await until(evidence, (s) => s.state === 'idle', 'Long hold cancelled', 3000)
+      key('rightalt', 'up')
+      assert.equal((await evidence()).insertions.length, 0)
+      report.checks.push({downStartsCapture:true,longHoldCancelled:true})
+    }
+    const late = await listen(outside, () => first.click(), 'Focus after starting')
+    const initial = await measure(first, late)
+    if (sandbox) {
+      await second.focus()
+      key('leftcontrol','down')
+      key('rightshift','down')
+      key('v','tap')
+      key('rightshift','up')
+      key('leftcontrol','up')
+      await measure(second, late)
+      await second.fill('')
+      report.checks.push({pasteLast:true})
+    }
+    const moved = await listen(first, () => second.focus(), 'Switch fields')
+    await measure(second, moved)
+    assert.equal(await first.inputValue(), initial)
+    const rich = page.locator('[contenteditable]')
+    const richText = await listen(second, () => rich.focus(), 'Switch to rich text editor')
+    await until(() => rich.innerText(), (value) => value === richText, 'Rich text output', 3000)
+    assert.equal(await second.inputValue(), moved)
+    await first.fill('abcdef')
+    const selected = await listen(
+      first,
+      () => first.evaluate((input) => input.setSelectionRange(0, 4, 'backward')),
+      'Replace current selection',
+    )
+    const replaced = await measure(first, selected + 'ef')
+    await listen(first, () => password.focus(), 'Password', true)
+    assert.equal(await password.inputValue(), '')
+    await listen(first, () => locked.focus(), 'Read only', true)
+    assert.equal(await locked.inputValue(), 'Locked')
+    const missedTranscript = await listen(first, () => outside.focus(), 'No editor at output', true)
+    assert.equal(await first.inputValue(), replaced)
+    await main.getByText(/未能完整写入当前输入框/).waitFor({ state: 'attached' })
+    await capsule.getByRole('button', { name: /点击复制|Click to copy/ }).waitFor()
+    assert.ok((await readClipboard()) === originalClipboard, 'Clipboard text was not restored')
+    if (sandbox) {
+      await capsule.getByRole('button', { name: /点击复制|Click to copy/ }).click()
+      await until(readClipboard, (v) => v === missedTranscript, 'Copy action', 3000)
+      await get('plugin:clipboard-manager|write_text', {text:originalClipboard})
+    }
+    report.checks.push({ copyOffered: true, clipboardUnchanged: true, copyVerified: sandbox })
+    const prior = await evidence()
+    await outside.focus()
+    microphoneKey('down')
+    await until(evidence, (state) => state.state === 'recording', 'Cancel test')
+    await first.focus()
+    key('escape', 'tap')
+    if (mode === 'hold') key('rightalt', 'up')
+    await until(evidence, (state) => state.state === 'idle', 'Cancel finished')
+    await delay(650)
+    assert.equal((await evidence()).insertions.length, prior.insertions.length)
+    assert.equal(await first.inputValue(), replaced)
+    report.checks.push({ cancelledWithoutPaste: true })
+
+    // Start in Chrome, then end the same dictation in an owned Win32 EDIT control.
+    const nativeTitle = 'Easy Type native target ' + Date.now()
+    const nativeState = resolve(output, 'native-' + Date.now() + '.json')
+    const nativeArgs = ['--title', nativeTitle, '--state', nativeState]
+    const native = spawn('python', [helper, 'editor', nativeState, '--title', nativeTitle], {
+      windowsHide: true,
+    })
+    try {
+      const nativeText = async () =>
+        readFile(nativeState, 'utf8').then((data) => JSON.parse(data).text, () => null)
+      const prefix = await until(nativeText, Boolean, 'Native editor ready')
+      await page.bringToFront()
+      execFileSync('python', [helper, 'focus', 'browser', '--title', title, '--title-prefix'], {
+        windowsHide: true,
+      })
+      await first.focus()
+      const previous = await evidence()
+      microphoneKey('down')
+      await until(
+        evidence,
+        (state) => state.previews.slice(previous.previews.length).some((p) => p.current),
+        'Cross-application recording',
+      )
+      execFileSync('python', [helper, 'focus', 'editor', ...nativeArgs], { windowsHide: true })
+      execFileSync(
+        'python',
+        [helper, 'key', 'rightalt', mode === 'toggle' ? 'tap' : 'up', ...nativeArgs],
+        { windowsHide: true },
+      )
+      const final = await until(
+        evidence,
+        (state) => state.state === 'idle' && state.insertions.length > previous.insertions.length,
+        'Native output',
+      )
+      assert.equal(final.insertions.length, previous.insertions.length + 1)
+      const inserted = final.insertions.at(-1)
+      assert.equal(inserted.status, 'inserted')
+      await until(
+        nativeText,
+        (value) => value === prefix + final.transcripts.at(-1),
+        'Native text matches dictation',
+      )
+      assert.equal(await first.inputValue(), replaced)
+      await delay(650)
+      assert.ok((await readClipboard()) === originalClipboard, 'Clipboard text was not restored')
+      report.checks.push({ switchedFromChromeToNative: true, clipboardRestored: true })
+    } finally {
+      native.kill()
+    }
+  } else if (exercise) {
     async function dictateOnce() {
       await first.fill('')
       const prior = await evidence()
@@ -498,66 +724,10 @@ try {
       releaseToTextMs,
       previews: (await evidence()).previews.length,
     })
-    if (process.env.EASY_TYPE_TEST_FOCUS_CHANGE === '1') {
-      await until(evidence, (state) => state.state === 'idle', 'Previous session finished')
-      const initialCount = (await evidence()).previews.length
-      await first.click()
-      key('rightalt', 'down')
-      await until(
-        evidence,
-        (state) => state.previews.slice(initialCount).some((preview) => preview.current),
-        'Second live preview',
-      )
-      const second = page.getByRole('textbox', { name: 'Second input' })
-      await second.focus()
-      key('rightalt', 'up')
-      await until(
-        evidence,
-        (state) => state.insertions.length === 2 && state.state === 'idle',
-        'Changed input rejected',
-      )
-      assert.equal(await first.inputValue(), text)
-      assert.equal(await second.inputValue(), '')
-      assert.equal((await evidence()).insertions.at(-1).status, 'failed')
-      report.checks.push({ changedInputRejected: true })
-
-      await first.fill('abcdef')
-      await first.evaluate((input) => input.setSelectionRange(0, 0))
-      const prior = await evidence()
-      key('rightalt', 'down')
-      await until(
-        evidence,
-        (state) => state.previews.slice(prior.previews.length).some((preview) => preview.current),
-        'Selection test live preview',
-      )
-      const selection = await first.evaluate((input) => {
-        input.setSelectionRange(0, 4, 'backward')
-        return [input.selectionStart, input.selectionEnd, input.selectionDirection]
-      })
-      key('rightalt', 'up')
-      const after = await until(
-        evidence,
-        (state) =>
-          state.insertions.length === prior.insertions.length + 1 && state.state === 'idle',
-        'Changed selection rejected',
-      )
-      assert.equal(await first.inputValue(), 'abcdef')
-      assert.deepEqual(
-        await first.evaluate((input) => [
-          input.selectionStart,
-          input.selectionEnd,
-          input.selectionDirection,
-        ]),
-        selection,
-      )
-      assert.equal(after.insertions.at(-1).status, 'failed')
-      assert.equal(after.insertions.at(-1).charsInserted, 0)
-      report.checks.push({ changedSelectionRejected: true, selection })
-    }
   }
   report.passed = true
 } catch (error) {
-  report.error = String(error)
+  report.error = error.stack || String(error)
 } finally {
   execFileSync('python', [helper, 'release', 'all'], { windowsHide: true })
   if (get) {

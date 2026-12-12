@@ -232,6 +232,7 @@
     }
   },
   "capsule": {
+    "copyResult": "Click to copy",
     "cancelRecording": "Cancel recording",
     "translationTarget": "Translation target",
     "translationTargets": "Translation targets",

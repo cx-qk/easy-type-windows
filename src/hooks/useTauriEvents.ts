@@ -128,7 +128,7 @@ export function useTauriEvents() {
         useCloudServiceStore.getState().clearIncident()
       }
       if (state === 'idle') {
-        // Don't clear pipelineError here — CapsuleError auto-resets after 2.5s.
+        // CapsuleError owns dismissal, including the longer copy window.
         // Clearing here would swallow errors from failed start() calls that
         // transition Recording → Idle in rapid succession.
         getHistory(200, 0)
@@ -169,6 +169,7 @@ export function useTauriEvents() {
       void getCorrectionRules().then(useAppStore.getState().setCorrectionRules).catch(console.error)
     })
     addListener<ContextProfileSummary>('pipeline:context', setLastContext)
+    addListener<string>('recording:hint', setPipelineError)
     addListener<PipelineErrorPayload>('pipeline:error', (payload) => {
       const capsuleErrorKey = capsuleErrorKeyFromPayload(payload)
       setPipelineError(t(`capsule.errors.${capsuleErrorKey}`))

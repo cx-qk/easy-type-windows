@@ -5,7 +5,7 @@ import { abortRecording } from '../../lib/tauri'
 import { Waveform } from './Waveform'
 import { DurationTimer } from './DurationTimer'
 import { TranslateTargetChip } from './TranslateTargetChip'
-import { useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isWindowsPlatform, useAppStore } from '../../stores/appStore'
 
 export function CapsuleRecording({
@@ -19,6 +19,17 @@ export function CapsuleRecording({
   const preview = useAppStore((s) => s.dictationPreview)
   const line = useRef<HTMLDivElement>(null)
   const windows = isWindowsPlatform()
+  const mode = useAppStore((s) => s.activeVoiceMode)
+  const [silent, setSilent] = useState(false)
+  useEffect(() => {
+    if (!windows || preparing) return
+    let lastSignal = Date.now()
+    const interval = setInterval(() => {
+      if (useAppStore.getState().audioVolume > 0.001) lastSignal = Date.now()
+      setSilent(Date.now() - lastSignal > 4500)
+    }, 250)
+    return () => clearInterval(interval)
+  }, [windows, preparing])
   useLayoutEffect(() => {
     if (line.current) line.current.scrollLeft = line.current.scrollWidth
   }, [preview])
@@ -55,8 +66,9 @@ export function CapsuleRecording({
         <span
           className={`w-2 h-2 rounded-full flex-shrink-0 ${preparing ? 'bg-white/35' : 'bg-white/80'}`}
         />
-        <Waveform active={!preparing} />
-        {!preparing && !windows && <TranslateTargetChip />}
+        {silent ? <span role="status" className="truncate text-[11px]" title="请检查静音开关，或在语音识别设置中选择系统默认麦克风">麦克风无声</span> :
+          mode === 'ask' ? <span className="text-xs">提问</span> : <Waveform active={!preparing} />}
+        {!preparing && <TranslateTargetChip />}
         <div className="flex-1" />
         {preparing ? (
           <span

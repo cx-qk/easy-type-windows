@@ -243,6 +243,10 @@ export interface AppConfig {
   custom_recording_limit_seconds: number
   max_recording_seconds: number
   managed_stt_capability_state?: unknown
+  recording_sounds: boolean
+  mute_background: boolean
+  retain_audio: boolean
+  windows_voice_shortcuts: boolean
   history_enabled: boolean
   history_retention_days: number
   history_max_entries: number
@@ -380,11 +384,13 @@ function defaultDictationHotkeyMode(): HotkeyMode {
 
 function defaultAskHotkey(): string {
   if (isMacPlatform()) return 'Fn+Space'
+  if (isWindowsPlatform()) return 'RightAlt+Space'
   return 'Ctrl+.'
 }
 
 function defaultTranslateHotkey(): string | null {
   if (isMacPlatform()) return 'Fn+LeftShift'
+  if (isWindowsPlatform()) return 'RightAlt+RightShift'
   return 'Ctrl+Shift+/'
 }
 
@@ -435,6 +441,7 @@ function normalizePrimary(value: string): string | null {
     return: 'Enter',
     escape: 'Escape',
     esc: 'Escape',
+    rightshift: 'RightShift',
     leftshift: 'LeftShift',
     left_shift: 'LeftShift',
     'left-shift': 'LeftShift',
@@ -800,6 +807,10 @@ const defaultConfig: AppConfig = {
   recording_limit_mode: 'auto',
   custom_recording_limit_seconds: 600,
   max_recording_seconds: 30,
+  recording_sounds: isWindowsPlatform(),
+  mute_background: isWindowsPlatform(),
+  retain_audio: false,
+  windows_voice_shortcuts: true,
   history_enabled: true,
   history_retention_days: 0,
   history_max_entries: 5000,

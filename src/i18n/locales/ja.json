@@ -232,6 +232,7 @@
     }
   },
   "capsule": {
+    "copyResult": "クリックしてコピー",
     "cancelRecording": "録音をキャンセル",
     "translationTarget": "翻訳先",
     "translationTargets": "翻訳先一覧",
