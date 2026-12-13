@@ -1014,6 +1014,10 @@ impl PipelineHandle {
 
     fn set_state(&self, new_state: PipelineState) {
         self.state.store(new_state.as_u8(), Ordering::SeqCst);
+        self.publish_state(new_state);
+    }
+
+    fn publish_state(&self, new_state: PipelineState) {
         crate::hotkey::sync_escape_shortcut(&self.app_handle);
         if new_state == PipelineState::Idle {
             #[cfg(windows)]
@@ -1216,7 +1220,6 @@ impl PipelineHandle {
             return Ok(());
         }
         *self.gesture.lock().unwrap_or_else(|e| e.into_inner()) = gesture.clone();
-        self.set_state(PipelineState::Preparing);
         // The hook can cancel while this task is waiting to be scheduled. Check
         // again after reserving Preparing so a fast ordinary chord cannot leave
         // a late recording behind, even if cancellation raced the first check.
@@ -1246,6 +1249,12 @@ impl PipelineHandle {
         } else {
             None
         };
+
+        // The CAS already reserved Preparing. Dispatch capture before tray and UI work.
+        if self.current_state() != PipelineState::Preparing || self.abort_flag.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.publish_state(PipelineState::Preparing);
 
         // Clear accumulated text
         self.accumulated_text

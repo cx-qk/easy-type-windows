@@ -195,7 +195,74 @@ try {
   const first = page.getByRole('textbox', { name: 'First input' })
   await first.click()
   const evidence = () => main.evaluate(() => window.dictationTest)
-  if (exercise === 'parity') {
+  if (exercise === 'onset') {
+    assert.equal(process.env.USERNAME, 'WDAGUtilityAccount')
+    assert.equal(process.env.EASY_TYPE_OFFLINE, '1')
+    // Observe the same fake microphone used by the packaged app. Wait for real
+    // speech amplitude before triggering the native key, independent of boot time.
+    await main.evaluate(() => {
+      const media = navigator.mediaDevices
+      const open = media.getUserMedia.bind(media)
+      window.probe = { tracks: [], packets: 0 }
+      const probe = window.probe
+      window.AudioWorkletNode = class extends AudioWorkletNode {
+        constructor(...args) {
+          super(...args)
+          this.port.addEventListener('message', ({ data }) => {
+            if (data.type === 'audio') probe.packets++
+          })
+        }
+      }
+      media.getUserMedia = async (constraints) => {
+        const stream = await open(constraints)
+        probe.tracks.push(stream.getAudioTracks()[0])
+        if (!probe.context) {
+          probe.context = new AudioContext({ sinkId: { type: 'none' } })
+          probe.source = probe.context.createMediaStreamSource(stream)
+          probe.analyser = probe.context.createAnalyser()
+          probe.source.connect(probe.analyser)
+          await probe.context.resume()
+        }
+        return stream
+      }
+    })
+    await get('update_config', { config: {
+      ...config, microphone_pre_roll: true, history_enabled: true, retain_audio: true,
+    } })
+    await until(() => main.evaluate(() => {
+      const { analyser } = window.probe
+      if (!analyser) return false
+      const samples = new Float32Array(analyser.fftSize)
+      analyser.getFloatTimeDomainData(samples)
+      return samples.some((v) => Math.abs(v) > 0.08)
+    }), Boolean, 'Speech before key press')
+    const detected = Date.now()
+    await delay(220)
+    assert.equal(await main.evaluate(() => window.probe.packets), 0)
+    const leadMs = Date.now() - detected
+    key('rightalt', 'tap')
+    await until(evidence, (s) => s.previews.length > 0, 'Offline preview')
+    assert.equal(await main.evaluate(() => window.probe.tracks.length), 1)
+    key('rightalt', 'tap')
+    await until(evidence, (s) => s.state === 'idle' && s.transcripts.length, 'Final transcript')
+    const text = await until(() => first.inputValue(), Boolean, 'Inserted dictation')
+    assert.match(text, /^开放时间/)
+    const [id] = (await get('history_usage')).clips
+    const onsetMs = await main.evaluate(async (id) => {
+      const buffer = await window.__TAURI_INTERNALS__.invoke('history_audio', { id })
+      const audio = await window.probe.context.decodeAudioData(new Uint8Array(buffer).buffer)
+      const start = audio.getChannelData(0).findIndex((v) => Math.abs(v) > 0.08)
+      return Math.round(start * 1000 / audio.sampleRate)
+    }, id)
+    assert.ok(onsetMs >= 0 && onsetMs < 650)
+    report.checks.push({ leadMs, onsetMs, text, idlePackets: 0, reusedStream: true })
+    await until(() => main.evaluate(() => window.probe.tracks.length), (n) => n === 2, 'Rearm')
+    await get('update_config', { config })
+    await until(() => main.evaluate(() => window.probe.tracks.every((t) => t.readyState === 'ended')), Boolean, 'Release microphone')
+    await main.evaluate(() => window.probe.context.close())
+    await get('clear_history')
+    report.checks.push({ rearmed: true, releasedOnDisable: true })
+  } else if (exercise === 'parity') {
     assert.equal(process.env.USERNAME, 'WDAGUtilityAccount')
     assert.equal(process.env.EASY_TYPE_OFFLINE, '1')
     modelFixture = createServer(async (req, res) => {

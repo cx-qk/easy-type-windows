@@ -243,6 +243,7 @@ export interface AppConfig {
   custom_recording_limit_seconds: number
   max_recording_seconds: number
   managed_stt_capability_state?: unknown
+  microphone_pre_roll: boolean
   recording_sounds: boolean
   mute_background: boolean
   retain_audio: boolean
@@ -807,6 +808,7 @@ const defaultConfig: AppConfig = {
   recording_limit_mode: 'auto',
   custom_recording_limit_seconds: 600,
   max_recording_seconds: 30,
+  microphone_pre_roll: false,
   recording_sounds: isWindowsPlatform(),
   mute_background: isWindowsPlatform(),
   retain_audio: false,

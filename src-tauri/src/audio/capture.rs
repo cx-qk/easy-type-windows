@@ -81,8 +81,9 @@ const MAX_BUFFER_SAMPLES: usize = 12 * 1024 * 1024;
 const AUDIO_CHANNEL_BUFFER_DURATION_MS: u32 = 60_000;
 // The WebView sends 50 ms PCM packets while the speech provider is still connecting.
 const WINDOWS_BROWSER_PCM_PACKET_MS: u128 = 50;
+// Allow the initial pre-roll burst and one short packet in addition to live audio.
 const WINDOWS_BROWSER_PCM_QUEUE_CAPACITY: usize =
-    super::STARTUP_TIMEOUT.as_millis().div_ceil(WINDOWS_BROWSER_PCM_PACKET_MS) as usize + 1;
+    (super::STARTUP_TIMEOUT.as_millis() + 800).div_ceil(WINDOWS_BROWSER_PCM_PACKET_MS) as usize + 2;
 
 fn audio_channel_capacity(config: &AudioConfig) -> usize {
     let chunk_duration_ms = config.chunk_duration_ms.max(1);

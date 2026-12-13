@@ -326,7 +326,7 @@ fn normalize_translation_code(value: &str) -> Option<String> {
         .then_some(normalized)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MicrophoneDevice {
     pub id: String,
     pub label: String,
@@ -350,6 +350,7 @@ pub struct AppConfig {
     pub llm_base_url: String,
     pub polish_enabled: bool,
     pub dictation_conversion_enabled: bool,
+    pub microphone_pre_roll: bool,
     pub recording_sounds: bool,
     pub mute_background: bool,
     pub retain_audio: bool,
@@ -423,6 +424,7 @@ impl Default for AppConfig {
             polish_enabled: false,
             dictation_conversion_enabled: false,
             microphone_device: None,
+            microphone_pre_roll: false,
             recording_sounds: cfg!(windows),
             mute_background: cfg!(windows),
             retain_audio: false,
@@ -1169,6 +1171,12 @@ pub(crate) fn config_with_native_managed_state(
 }
 
 impl ConfigManager {
+    #[cfg(windows)]
+    pub(crate) fn microphone_pre_roll_enabled(&self) -> bool {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+            .as_ref().is_some_and(|config| config.microphone_pre_roll)
+    }
+
     pub fn new(app_handle: tauri::AppHandle) -> Self {
         Self {
             app_handle,

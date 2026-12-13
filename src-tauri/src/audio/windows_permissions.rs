@@ -1,4 +1,5 @@
-//! WebView2 microphone grants for an explicitly registered local capture only.
+//! WebView2 microphone grants for local dictation and opt-in pre-roll.
+use tauri::Manager;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2PermissionRequestedEventArgs3, COREWEBVIEW2_PERMISSION_KIND,
     COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE,
@@ -42,12 +43,13 @@ pub(crate) fn install(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     if window.label() != "main" {
         return Ok(());
     }
-    window.with_webview(|platform| {
+    let app = window.app_handle().clone();
+    window.with_webview(move |platform| {
         // These COM objects and their callbacks stay on WebView2's UI thread.
         let installed = unsafe {
             (|| -> windows_core::Result<()> {
                 let core = platform.controller().CoreWebView2()?;
-                let handler = PermissionRequestedEventHandler::create(Box::new(|sender, args| {
+                let handler = PermissionRequestedEventHandler::create(Box::new(move |sender, args| {
                     let (Some(sender), Some(args)) = (sender, args) else {
                         return Ok(());
                     };
@@ -65,12 +67,14 @@ pub(crate) fn install(window: &tauri::WebviewWindow) -> tauri::Result<()> {
                     let Some(state) = microphone_permission_state(
                         &request_uri,
                         &current_uri,
-                        crate::audio::browser::has_active_session(),
+                        crate::audio::browser::has_active_session()
+                            || app.try_state::<crate::storage::ConfigManager>()
+                                .is_some_and(|config| config.microphone_pre_roll_enabled()),
                     ) else {
                         return Ok(());
                     };
                     // Grant this request only: future acquisitions must pass the
-                    // active-session and origin checks again, including after restart.
+                    // capture authorization and origin checks again, including after restart.
                     args.cast::<ICoreWebView2PermissionRequestedEventArgs3>()?
                         .SetSavesInProfile(false)?;
                     args.SetState(state)?;

@@ -1,5 +1,6 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useAppStore } from '../../stores/appStore'
 import { useSpeechCapture } from '../useSpeechCapture'
 
 const mocks = vi.hoisted(() => {
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => {
   const instances: Array<{
     started: Deferred
     stopped: { promise: Promise<Uint8Array>; resolve: (bytes: Uint8Array) => void }
+    begin: ReturnType<typeof vi.fn>
     start: ReturnType<typeof vi.fn>
     stop: ReturnType<typeof vi.fn>
     dispose: ReturnType<typeof vi.fn>
@@ -44,6 +46,7 @@ const mocks = vi.hoisted(() => {
       })
       return { promise, resolve }
     })()
+    begin = vi.fn()
     start = vi.fn(() => this.started.promise)
     stop = vi.fn(() => this.stopped.promise)
     dispose = vi.fn().mockResolvedValue(undefined)
@@ -96,8 +99,33 @@ describe('Browser microphone host lifecycle', () => {
   })
   afterEach(() => {
     cleanup()
+    vi.unstubAllGlobals()
+    useAppStore.setState({ savedConfig: null })
     vi.clearAllTimers()
     vi.useRealTimers()
+  })
+
+  it('arms only after opt-in, reuses a pending microphone, and releases on disable', async () => {
+    vi.stubGlobal('navigator', { platform: 'Win32' })
+    render(<Harness />)
+    await flush()
+    expect(mocks.instances).toHaveLength(0)
+    const { config, setSavedConfig } = useAppStore.getState()
+    setSavedConfig({ ...config, microphone_pre_roll: true })
+    const [mic] = mocks.instances
+    expect(mic.start).toHaveBeenCalledWith(expect.any(Function), true)
+    await emit({ id: 'early', action: 'start', pcm: true })
+    expect(mocks.instances).toHaveLength(1)
+    expect(mic.begin).not.toHaveBeenCalled()
+    mic.started.resolve()
+    await flush()
+    expect(mic.begin).toHaveBeenCalledOnce()
+    await emit({ id: 'early', action: 'cancel' })
+    expect(mic.dispose).toHaveBeenCalledOnce()
+    expect(mocks.instances).toHaveLength(2)
+    setSavedConfig({ ...config, microphone_pre_roll: false })
+    expect(mocks.instances[1].dispose).toHaveBeenCalledOnce()
+    expect(mocks.instances[1].begin).not.toHaveBeenCalled()
   })
 
   it('does not announce capture readiness until the recorder has acquired the device', async () => {

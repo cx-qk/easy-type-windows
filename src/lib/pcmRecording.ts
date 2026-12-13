@@ -1,7 +1,7 @@
 import workletUrl from './pcm-worklet.js?url&no-inline'
 import { defaultMicrophoneId, readMicrophoneInputs } from './microphone'
 
-type AudioPacket = {
+export type AudioPacket = {
   type: 'audio'
   sequence: number
   offset: number
@@ -55,7 +55,7 @@ export class PcmRecording {
 
   constructor(
     private deviceId: string,
-    private readonly send: (packet: AudioPacket) => Promise<void>,
+    private send: (packet: AudioPacket) => Promise<void>,
     private readonly maxSeconds: number,
     private readonly takePreparedContext?: () => Promise<AudioContext> | undefined,
   ) {}
@@ -121,6 +121,14 @@ export class PcmRecording {
     // Keep the PCM processor and recognition session running across source changes.
     source.connect(node)
     this.input = { ...opened, source, defaultKey }
+    if (previous) node.port.postMessage('reset')
+    opened.track.addEventListener(
+      'mute',
+      () => {
+        if (this.input?.track === opened.track) node.port.postMessage('reset')
+      },
+      { signal: this.lifetime.signal },
+    )
     previous?.source.disconnect()
     releaseStream(previous?.stream)
     opened.track.addEventListener(
@@ -218,7 +226,15 @@ export class PcmRecording {
     return context
   }
 
-  async start(onError: (error: Error) => void) {
+  begin(send: (packet: AudioPacket) => Promise<void>, onError: (error: Error) => void) {
+    this.abortIfDisposed()
+    if (!this.node) throw new Error('Microphone is not ready')
+    this.send = send
+    this.onError = onError
+    this.node.port.postMessage('begin')
+  }
+
+  async start(onError: (error: Error) => void, standby = false) {
     this.abortIfDisposed()
     this.onError = onError
     const initialDevice = this.deviceId
@@ -240,7 +256,10 @@ export class PcmRecording {
     const node = new AudioWorkletNode(context, 'speech-pcm', {
       numberOfInputs: 1,
       numberOfOutputs: 0,
-      processorOptions: { maximumSamples: Math.floor(this.maxSeconds * 16000) },
+      processorOptions: {
+        maximumSamples: Math.floor(this.maxSeconds * 16000),
+        preRollSamples: standby ? 12800 : 0, // 0.8 seconds at 16 kHz
+      },
     })
     this.node = node
     node.port.onmessage = ({ data }: MessageEvent<WorkletPacket>) => {
@@ -258,14 +277,14 @@ export class PcmRecording {
           node.port.postMessage('ack')
         })
         .catch((error) => {
-          if (!this.lifetime.signal.aborted) onError(error)
+          if (!this.lifetime.signal.aborted) this.onError?.(error)
         })
     }
     node.addEventListener(
       'processorerror',
       () => {
         if (!this.lifetime.signal.aborted && this.end === undefined) {
-          onError(new Error('Microphone audio processor stopped'))
+          this.onError?.(new Error('Microphone audio processor stopped'))
         }
       },
       { signal: this.lifetime.signal },

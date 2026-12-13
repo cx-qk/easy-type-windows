@@ -42,16 +42,21 @@ if (typeof globalThis.AudioWorkletProcessor === 'function') {
       this.energy = 0
       this.stopping = false
       this.sealed = false
+      const capacity = processorOptions.preRollSamples ?? 0
+      this.history = capacity ? new Int16Array(capacity) : null
+      this.cursor = 0
+      this.filled = 0
+      this.maxQueued = 21 + Math.ceil(capacity / this.batch.length)
       this.resampler = new PcmResampler(globalThis.sampleRate, (value) => {
-        if (this.sealed) return false
-        this.batch[this.size++] = value
-        this.energy += (value / 32768) ** 2
-        this.count++
-        if (this.size === this.batch.length) this.enqueue()
-        if (this.count === this.limit) this.seal()
-        return !this.sealed
+        if (!this.history) return this.append(value)
+        // During standby, no packets leave the audio thread.
+        this.history[this.cursor] = value
+        this.cursor = (this.cursor + 1) % this.history.length
+        if (this.filled < this.history.length) this.filled++
       })
       this.port.onmessage = ({ data }) => {
+        if (data === 'reset' && this.history) this.clearHistory()
+        if (data === 'begin' && this.history && !this.stopping) this.begin()
         if (data === 'stop') this.stopping = true
         if (data === 'ack') {
           this.outstanding--
@@ -60,9 +65,37 @@ if (typeof globalThis.AudioWorkletProcessor === 'function') {
       }
     }
 
+    clearHistory() {
+      this.history.fill(0)
+      this.cursor = this.filled = 0
+      this.resampler.phase = this.resampler.sum = 0
+    }
+
+    begin() {
+      const history = this.history
+      this.history = null
+      const oldest = this.filled === history.length ? this.cursor : 0
+      for (let i = 0; i < this.filled; i++) {
+        if (!this.append(history[(oldest + i) % history.length])) break
+      }
+      history.fill(0)
+      if (!this.sealed) this.enqueue()
+    }
+
+    append(value) {
+      if (this.sealed) return false
+      this.batch[this.size++] = value
+      this.energy += (value / 32768) ** 2
+      this.count++
+      // A short first packet confirms capture early. Subsequent packets are 50 ms.
+      if (this.size === this.batch.length || (!this.sequence && this.size === 160)) this.enqueue()
+      if (this.count === this.limit && !this.sealed) this.seal()
+      return !this.sealed
+    }
+
     enqueue() {
       if (!this.size) return
-      if (this.queue.length >= 20) {
+      if (this.queue.length >= this.maxQueued) {
         this.sealed = true
         this.failed = true
         this.queue.length = 0
@@ -102,6 +135,7 @@ if (typeof globalThis.AudioWorkletProcessor === 'function') {
 
     process(inputs) {
       if (this.stopping && !this.sealed) this.seal()
+      if (this.history && this.filled && !inputs[0]?.length) this.clearHistory()
       if (!this.sealed && inputs[0]?.length) this.resampler.push(inputs[0])
       // Keep receiving input while a recording switches between microphones.
       return true

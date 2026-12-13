@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import { invoke } from '@tauri-apps/api/core'
 import { Recording, audioBase64 } from '../lib/speechAudio'
 import { listMicrophones, previouslySelectedMicrophone } from '../lib/microphone'
-import { PcmRecording, preparePcmContext } from '../lib/pcmRecording'
+import { type AudioPacket, PcmRecording, preparePcmContext } from '../lib/pcmRecording'
 import { isWindowsPlatform, useAppStore } from '../stores/appStore'
 
 interface Request {
@@ -65,6 +65,35 @@ export function useSpeechCapture() {
       preparedContext = undefined
       return prepared
     }
+    let hostReady = false
+    let standby: { recording: PcmRecording; starting: Promise<void> } | undefined
+    const releaseStandby = () => {
+      const previous = standby
+      standby = undefined
+      void previous?.recording.dispose().catch(() => {})
+    }
+    const selectedDevice = () =>
+      (useAppStore.getState().savedConfig?.microphone_device ?? previouslySelectedMicrophone())?.id ?? ''
+    const prepareInput = () => {
+      if (disposed || !hostReady || sessions.size) return
+      if (!isWindowsPlatform() || !useAppStore.getState().savedConfig?.microphone_pre_roll) {
+        releaseStandby()
+        warmAudio()
+        return
+      }
+      if (standby) return
+      const recording = new PcmRecording(selectedDevice(), async () => {}, 131, takePreparedContext)
+      const unavailable = () => {
+        if (standby?.recording !== recording) return
+        releaseStandby()
+        // Fall back to ordinary acquisition on the next key press.
+        warmAudio()
+      }
+      const starting = recording.start(unavailable, true)
+      standby = { recording, starting }
+      void starting.catch(unavailable)
+    }
+
     const fail = async (id: string, error: unknown) => {
       const session = sessions.get(id)
       // A cancelled or replaced acquisition may reject after its successor starts.
@@ -74,7 +103,7 @@ export function useSpeechCapture() {
       sessions.delete(id)
       clearInterval(session.meter)
       await session.recording.dispose().catch(() => {})
-      warmAudio()
+      prepareInput()
       const kind = error instanceof Error && 'kind' in error ? String(error.kind) : ''
       const message =
         kind === 'permission'
@@ -87,28 +116,28 @@ export function useSpeechCapture() {
     const handle = async ({ id, action, maxSeconds = 131, pcm = false }: Request) => {
       if (action === 'start') {
         if (disposed || sessions.has(id)) return
-        const savedDevice = useAppStore.getState().savedConfig?.microphone_device
-        const device = (savedDevice ?? previouslySelectedMicrophone())?.id ?? ''
-        const recording = pcm
-          ? new PcmRecording(
-              device,
-              async (packet) => {
-                await invoke('speech_capture_pcm', {
-                  id,
-                  sequence: packet.sequence,
-                  offset: packet.offset,
-                  audioBase64: audioBase64(new Uint8Array(packet.pcm)),
-                })
-              },
-              maxSeconds,
-              takePreparedContext,
-            )
-          : new Recording(device, maxSeconds)
+        const armed = pcm ? standby : undefined
+        if (armed) standby = undefined
+        else releaseStandby()
+        const send = async (packet: AudioPacket) => {
+          await invoke('speech_capture_pcm', {
+            id,
+            sequence: packet.sequence,
+            offset: packet.offset,
+            audioBase64: audioBase64(new Uint8Array(packet.pcm)),
+          })
+        }
+        const recording = armed?.recording ?? (pcm
+          ? new PcmRecording(selectedDevice(), send, maxSeconds, takePreparedContext)
+          : new Recording(selectedDevice(), maxSeconds))
         const session: Session = { recording, starting: Promise.resolve(), ending: false }
         sessions.set(id, session)
-        session.starting = recording.start((error) => {
-          void fail(id, error)
-        })
+        const onError = (error: Error) => { void fail(id, error) }
+        session.starting = armed
+          ? armed.starting.then(() => {
+              if (!disposed && sessions.get(id) === session) armed.recording.begin(send, onError)
+            })
+          : recording.start(onError)
         await session.starting
         if (disposed || sessions.get(id) !== session) {
           await recording.dispose()
@@ -134,7 +163,7 @@ export function useSpeechCapture() {
         if (action === 'cancel') {
           sessions.delete(id)
           await session.recording.dispose()
-          warmAudio()
+          prepareInput()
           return
         }
         try {
@@ -156,7 +185,7 @@ export function useSpeechCapture() {
           clearInterval(session.meter)
           await session.recording.dispose().catch(() => {})
           if (sessions.get(id) === session) sessions.delete(id)
-          warmAudio()
+          prepareInput()
         }
       }
     }
@@ -168,8 +197,12 @@ export function useSpeechCapture() {
         if (state.pipelineState === 'recording') playCue(true)
         else if (previous.pipelineState === 'recording') playCue(false)
       }
+      if (state.savedConfig?.microphone_pre_roll !== previous.savedConfig?.microphone_pre_roll) {
+        prepareInput()
+      }
       const device = state.savedConfig?.microphone_device?.id ?? ''
       if (device === (previous.savedConfig?.microphone_device?.id ?? '')) return
+      standby?.recording.selectMicrophone(device)
       for (const { recording, ending } of sessions.values()) {
         if (!ending && recording instanceof PcmRecording) recording.selectMicrophone(device)
       }
@@ -178,13 +211,15 @@ export function useSpeechCapture() {
       .then(async () => {
         if (!disposed) {
           await invoke('speech_capture_host_ready')
-          warmAudio()
+          hostReady = true
+          prepareInput()
         }
       })
       .catch(console.error)
     return () => {
       disposed = true
       unsubscribeConfig()
+      releaseStandby()
       void takePreparedContext()
         ?.then((context) => context.close())
         .catch(() => {})

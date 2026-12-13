@@ -13,6 +13,12 @@ use tauri::{Emitter, Manager, Window};
 
 fn config_patch_between(previous: &storage::AppConfig, next: &storage::AppConfig) -> Value {
     let mut patch = Map::new();
+    if previous.microphone_pre_roll != next.microphone_pre_roll {
+        patch.insert("microphone_pre_roll".into(), json!(next.microphone_pre_roll));
+    }
+    if previous.microphone_device != next.microphone_device {
+        patch.insert("microphone_device".into(), json!(next.microphone_device));
+    }
     if previous.capsule_auto_hide != next.capsule_auto_hide {
         patch.insert(
             "capsule_auto_hide".to_string(),

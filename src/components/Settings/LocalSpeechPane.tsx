@@ -1,4 +1,5 @@
-import { useAppStore } from '../../stores/appStore'
+import { Toggle } from './shared/Toggle'
+import { isWindowsPlatform, useAppStore } from '../../stores/appStore'
 import { LocalModelsPane } from '../LocalModelsPane'
 import { useEffect, useState } from 'react'
 import {
@@ -75,6 +76,18 @@ export function LocalSpeechPane() {
                 ))}
               </NativeSelect>
             </Field>
+            {isWindowsPlatform() && (
+              <Field>
+                <Toggle
+                  label="提前录入 0.8 秒"
+                  checked={config.microphone_pre_roll}
+                  onChange={(microphone_pre_roll) => update({ microphone_pre_roll })}
+                />
+                <p className="text-sm text-muted-foreground">
+                  开启后，Easy Type 运行时会持续使用麦克风。待机时只在内存中保留最近 0.8 秒的声音，按下快捷键后将这段声音一起送去听写。
+                </p>
+              </Field>
+            )}
             <Field>
               <FieldLabel htmlFor="speech-language">识别语言</FieldLabel>
               <NativeSelect
